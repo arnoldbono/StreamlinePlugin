@@ -1,0 +1,18 @@
+schema_version = "1.0.0"
+
+id = "streamline_plugin"
+version = "1.0.0"
+name = "Streamline Plugin"
+tagline = "Live geometry from StreamlineBuilder over a localhost TCP socket"
+maintainer = "Streamline <streamline@example.com>"
+type = "add-on"
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+
+# The native client is a Windows x64 DLL.
+platforms = ["windows-x64"]
+
+[permissions]
+network = "Connects to StreamlineBuilder on localhost to fetch geometry"
