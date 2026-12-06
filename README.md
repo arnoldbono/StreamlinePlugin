@@ -1,0 +1,55 @@
+# StreamlinePlugin
+
+Blender add-on that shows live geometry produced by **StreamlineBuilder** (a separate C# TCP server,
+see the StreamlineBuilder repo). The Plugin is the TCP client; everything runs on `127.0.0.1`.
+
+Blender has no C++ add-on API, so the Plugin has two layers:
+
+* `native/` – C++17 client library `streamline_client.dll` (Winsock client, wire protocol, validation,
+  design-mode box). Flat C API in `native/include/streamline_client.h`.
+* `addon/` – thin Python extension that loads the DLL via `ctypes` and converts the received triangles and
+  vertex normals into a Blender mesh (`foreach_set` + custom normals).
+
+Protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md).
+
+## Behaviour
+
+* **Design mode** – the object shows a box with the outer dimensions reported by the Builder. Assign
+  materials/shading to the object as usual; they are kept when the real geometry replaces the box.
+* **Geometry mode** – the object shows the real mesh.
+* **Rendering** – with *Real Geometry When Rendering* (default) the real geometry is used for renders even
+  in Design mode. Before every rendered frame the Plugin requests a fresh mesh for that frame's time
+  (`(frame - start frame) / fps + time offset`, in seconds) and goes back to the box afterwards.
+* In the viewport the geometry is refreshed on every frame change (*Update On Frame Change*) or with
+  *Update Now*.
+
+## Install (Blender 4.2 or newer, Windows x64)
+
+1. Build or take `dist/streamline_plugin-1.0.0.zip` (see below).
+2. Blender: *Edit > Preferences > Get Extensions*, open the drop-down (top right) and choose
+   *Install from Disk…*, select the zip. Enable the add-on.
+   (Command line: `blender --command extension install-file -r user_default --enable streamline_plugin-1.0.0.zip`.)
+3. 3D Viewport: press `N`, open the **Streamline** tab, click *Create Streamline Object*.
+
+The extension asks for the "network" permission; it only connects to localhost. After installing a new
+version restart Blender (the DLL stays loaded while Blender runs).
+
+## Build
+
+Requires Visual Studio with the C++ workload (CMake and Ninja from VS are used) and Blender.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1            # DLL + dist\streamline_plugin-1.0.0.zip
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -SkipPackage
+```
+
+`-Blender` selects another `blender.exe`. `build\streamline_probe.exe [port] [design|geometry] [time]` is a
+command line smoke test for a running Builder.
+
+## Test
+
+Start StreamlineBuilder, then:
+
+```powershell
+& "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python scripts\test_blender.py
+```
