@@ -52,7 +52,8 @@ def refresh(scene, report=None):
             obj["_streamline_seed_name"] = obj.name
             obj["_streamline_seed"] = tuple(obj.matrix_world.translation)
         mesh = native.get_client().request(mode, time_seconds, settings.port, settings.timeout,
-                                           obj.name, obj["_streamline_seed"])
+                                           obj.name, obj["_streamline_seed"],
+                                           settings.integration_step_size, settings.integration_steps)
         world = np.asarray(obj.matrix_world, dtype=np.float64)
         inverse = np.linalg.inv(world)
         mesh.positions = (mesh.positions @ inverse[:3, :3].T + inverse[:3, 3]).astype(np.float32)
@@ -145,6 +146,18 @@ class StreamlineSettings(bpy.types.PropertyGroup):
         description="Seconds added to the time sent to the Builder (time 0 is the start frame)",
         default=0.0,
     )
+    integration_step_size: FloatProperty(
+        name="Integration Step Size",
+        description="Signed integration step size; negative values integrate backwards",
+        default=0.01,
+        precision=6,
+    )
+    integration_steps: IntProperty(
+        name="Integration Steps",
+        description="Maximum number of integration steps",
+        min=1,
+        default=100,
+    )
     status: StringProperty(name="Status", default="Not connected")
 
 
@@ -203,6 +216,8 @@ class STREAMLINE_PT_panel(bpy.types.Panel):
         col.prop(settings, "port")
         col.prop(settings, "timeout")
         col.prop(settings, "time_offset")
+        col.prop(settings, "integration_step_size")
+        col.prop(settings, "integration_steps")
 
         row = layout.row(align=True)
         row.operator("streamline.update", icon="FILE_REFRESH")

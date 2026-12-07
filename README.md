@@ -20,6 +20,8 @@ Protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 * **Design mode** – the object shows a box with the outer dimensions reported by the Builder. Assign
   materials/shading to the object as usual; they are kept when the real geometry replaces the box.
 * **Geometry mode** – the object shows the real mesh.
+* **Integration** – *Integration Step Size* (default `0.01`, signed and nonzero) and
+  *Integration Steps* (default `100`) control each request. Negative step sizes integrate backwards.
 * **Rendering** – with *Real Geometry When Rendering* (default) the real geometry is used for renders even
   in Design mode. Before every rendered frame the Plugin requests a fresh mesh for that frame's time
   (`(frame - start frame) / fps + time offset`, in seconds) and goes back to the box afterwards.
@@ -36,20 +38,21 @@ Protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 The extension asks for the "network" permission; it only connects to localhost. After installing a new
 version restart Blender (the DLL stays loaded while Blender runs).
-Both builders and the plugin must use protocol version 2; rebuild and reinstall the extension.
+The builder and the plugin must use protocol version 3; rebuild and reinstall the extension.
 
 ## Build
 
 Requires Visual Studio with the C++ workload (CMake and Ninja from VS are used) and Blender.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build.ps1            # DLL + dist\streamline_plugin-2.0.0.zip
-powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -SkipPackage
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -BuildDir C:\Development\StreamlinePlugin\build\local
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -BuildDir C:\Development\StreamlinePlugin\build\local -SkipPackage
 ```
 
-`-Blender` selects another `blender.exe`. `build\streamline_probe.exe [port] [design|geometry] [time]` is a
-command line smoke test for a running Builder. If a copied build directory has a stale CMake cache,
-use `-BuildDir` to select a fresh build directory.
+The first command builds the DLL and `dist\streamline_plugin-2.0.0.zip`; the second builds only the DLL.
+Adjust `-BuildDir` if the repository is elsewhere, or select a fresh directory if its CMake cache is stale.
+`-Blender` selects another `blender.exe`. `build\local\streamline_probe.exe [port] [design|geometry] [time]`
+is a command line smoke test for a running Builder.
 
 ## Test
 

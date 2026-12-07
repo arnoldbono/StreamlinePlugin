@@ -33,7 +33,8 @@ SL_API int sl_is_connected(const SlClient* client);
 
 /* Requests the mesh for `time` (seconds). In SL_MODE_DESIGN the mesh is a
  * box built from the bounds reported by the Builder. */
-SL_API int sl_request(SlClient* client, int mode, double time, const char* name, const double seed[3]);
+SL_API int sl_request(SlClient* client, int mode, double time, const char* name, const double seed[3],
+                      double step_size, int32_t steps);
 
 /* Result of the last successful sl_request. Pointers stay valid until the next
  * sl_request / sl_destroy call. */

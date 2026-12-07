@@ -1,5 +1,9 @@
 """Streamline Plugin: pulls live geometry from StreamlineBuilder over a localhost TCP socket."""
 
+import queue
+import threading
+import traceback
+
 import bpy
 from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
@@ -38,13 +42,56 @@ def _ensure_target(context):
     return obj
 
 
+# Blender renders in a job thread while the main thread draws the viewport. Writing to
+# the scene or its meshes from the render thread races with the viewport and crashes
+# Blender, so the render handlers hand the work to the main thread and wait for it.
+_requests = queue.Queue()
+_serving = False
+_MAIN_THREAD_TIMEOUT = 60.0
+
+
+def _on_main_thread(function):
+    if threading.current_thread() is threading.main_thread():
+        return function()
+    done = threading.Event()
+    box = []
+    _requests.put((function, done, box))
+    if not done.wait(_MAIN_THREAD_TIMEOUT) or not box:
+        return False
+    return box[0]
+
+
+def _serve_requests():
+    global _serving
+    while True:
+        try:
+            function, done, box = _requests.get_nowait()
+        except queue.Empty:
+            return 0.05
+        _serving = True
+        try:
+            box.append(function())
+        except Exception:
+            traceback.print_exc()
+        finally:
+            _serving = False
+            done.set()
+
+
 def refresh(scene, report=None):
     """Request geometry for the scene's current time and write it into the target object."""
+    return _on_main_thread(lambda: _refresh(scene, report))
+
+
+def _refresh(scene, report):
     settings = scene.streamline
     obj = settings.target
     if obj is None or obj.type != "MESH":
         return False
-
+    if not _serving and bpy.app.is_job_running("RENDER"):
+        if report:
+            report({"WARNING"}, "A render is running")
+        return False
     mode = _effective_mode(settings)
     time_seconds = _scene_time(scene, settings)
     try:
@@ -52,7 +99,8 @@ def refresh(scene, report=None):
             obj["_streamline_seed_name"] = obj.name
             obj["_streamline_seed"] = tuple(obj.matrix_world.translation)
         mesh = native.get_client().request(mode, time_seconds, settings.port, settings.timeout,
-                                           obj.name, obj["_streamline_seed"])
+                                           obj.name, obj["_streamline_seed"],
+                                           settings.integration_step_size, settings.integration_steps)
         world = np.asarray(obj.matrix_world, dtype=np.float64)
         inverse = np.linalg.inv(world)
         mesh.positions = (mesh.positions @ inverse[:3, :3].T + inverse[:3, 3]).astype(np.float32)
@@ -63,7 +111,7 @@ def refresh(scene, report=None):
         mesh.normals = (mesh.normals / lengths[:, None]).astype(np.float32)
         if np.linalg.det(world[:3, :3]) < 0:
             mesh.indices = mesh.indices.reshape(-1, 3)[:, [0, 2, 1]].ravel()
-        meshing.apply_mesh(obj.data, mesh)
+        dropped = meshing.apply_mesh(obj.data, mesh)
     except (native.StreamlineError, OSError, np.linalg.LinAlgError) as error:
         settings.status = f"Error: {error}"
         if report:
@@ -72,6 +120,8 @@ def refresh(scene, report=None):
 
     kind = "geometry" if mode == native.SL_MODE_GEOMETRY else "design box"
     settings.status = f"OK: {kind} at t={time_seconds:.2f}s, {len(mesh.positions)} vertices, {len(mesh.indices) // 3} triangles"
+    if dropped:
+        settings.status += f" ({dropped} degenerate triangles skipped)"
     return True
 
 
@@ -145,6 +195,18 @@ class StreamlineSettings(bpy.types.PropertyGroup):
         description="Seconds added to the time sent to the Builder (time 0 is the start frame)",
         default=0.0,
     )
+    integration_step_size: FloatProperty(
+        name="Integration Step Size",
+        description="Signed integration step size; negative values integrate backwards",
+        default=0.01,
+        precision=6,
+    )
+    integration_steps: IntProperty(
+        name="Integration Steps",
+        description="Maximum number of integration steps",
+        min=1,
+        default=100,
+    )
     status: StringProperty(name="Status", default="Not connected")
 
 
@@ -203,6 +265,8 @@ class STREAMLINE_PT_panel(bpy.types.Panel):
         col.prop(settings, "port")
         col.prop(settings, "timeout")
         col.prop(settings, "time_offset")
+        col.prop(settings, "integration_step_size")
+        col.prop(settings, "integration_steps")
 
         row = layout.row(align=True)
         row.operator("streamline.update", icon="FILE_REFRESH")
@@ -227,6 +291,7 @@ def register():
     bpy.types.Scene.streamline = PointerProperty(type=StreamlineSettings)
 
     bpy.app.handlers.frame_change_pre.append(_on_frame_change)
+    bpy.app.timers.register(_serve_requests, persistent=True)
     bpy.app.handlers.render_init.append(_on_render_init)
     bpy.app.handlers.render_pre.append(_on_render_pre)
     bpy.app.handlers.render_complete.append(_on_render_finished)
@@ -239,6 +304,8 @@ def unregister():
     bpy.app.handlers.render_pre.remove(_on_render_pre)
     bpy.app.handlers.render_init.remove(_on_render_init)
     bpy.app.handlers.frame_change_pre.remove(_on_frame_change)
+    if bpy.app.timers.is_registered(_serve_requests):
+        bpy.app.timers.unregister(_serve_requests)
 
     del bpy.types.Scene.streamline
     for cls in reversed(_classes):

@@ -41,11 +41,13 @@ public:
 
     // Sends one request and replaces mesh(). Reconnects once if a previously
     // established connection turns out to be stale.
-    void request(Mode mode, double time, const std::string& name, const double seed[3]);
+    void request(Mode mode, double time, const std::string& name, const double seed[3],
+                 double step_size, std::int32_t steps);
     const Mesh& mesh() const noexcept { return mesh_; }
 
 private:
-    void exchange(Mode mode, double time, const std::string& name, const double seed[3]);
+    void exchange(Mode mode, double time, const std::string& name, const double seed[3],
+                  double step_size, std::int32_t steps);
 
     TcpSocket socket_;
     std::string host_ = "127.0.0.1";

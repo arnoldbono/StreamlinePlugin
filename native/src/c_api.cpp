@@ -53,10 +53,12 @@ void sl_disconnect(SlClient* c) {
 
 int sl_is_connected(const SlClient* c) { return c && c->client.connected() ? 1 : 0; }
 
-int sl_request(SlClient* c, int mode, double time, const char* name, const double seed[3]) {
+int sl_request(SlClient* c, int mode, double time, const char* name, const double seed[3],
+               double step_size, int32_t steps) {
     return guarded(c, [&] {
         if (!name || !seed) throw std::invalid_argument("name and seed are required");
-        c->client.request(mode == SL_MODE_DESIGN ? streamline::Mode::Design : streamline::Mode::Geometry, time, name, seed);
+        c->client.request(mode == SL_MODE_DESIGN ? streamline::Mode::Design : streamline::Mode::Geometry,
+                          time, name, seed, step_size, steps);
     });
 }
 

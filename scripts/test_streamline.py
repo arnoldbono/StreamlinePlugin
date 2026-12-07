@@ -22,6 +22,8 @@ scene.cursor.location = (1, 0, 0)
 scene.render.fps = 1
 scene.frame_start = 1
 settings = scene.streamline
+assert abs(settings.integration_step_size - 0.01) < 1e-6
+assert settings.integration_steps == 100
 settings.port = port
 settings.mode = "GEOMETRY"
 settings.auto_update = False
@@ -37,6 +39,21 @@ def world_positions():
 
 initial = world_positions()
 assert len(initial) > 0
+settings.integration_steps = 40
+assert addon.refresh(scene), settings.status
+short = world_positions()
+assert initial[:, 2].max() > short[:, 2].max() + 0.4, "integration steps did not affect geometry"
+settings.integration_step_size = 0.05
+assert addon.refresh(scene), settings.status
+initial = world_positions()
+assert initial[:, 2].max() > short[:, 2].max() + 1.0, "integration step size did not affect geometry"
+settings.integration_step_size = -0.05
+assert addon.refresh(scene), settings.status
+assert world_positions()[:, 2].min() < -1.0, "negative step size did not integrate backwards"
+settings.integration_step_size = 0.0
+assert not addon.refresh(scene) and settings.status.startswith("Error"), "zero step size was accepted"
+settings.integration_step_size = 0.05
+assert addon.refresh(scene), settings.status
 for polygon in obj.data.polygons[:100]:
     indices = polygon.vertices
     a, b, c = (obj.data.vertices[i].co for i in indices)

@@ -12,7 +12,8 @@ int main(int argc, char** argv) {
     const double seed[3] = {0.1, 0.1, 1.0};
 
     SlClient* client = sl_create();
-    if (sl_connect(client, "127.0.0.1", port, 60000) != 0 || sl_request(client, mode, time, "Probe", seed) != 0) {
+    if (sl_connect(client, "127.0.0.1", port, 60000) != 0 ||
+        sl_request(client, mode, time, "Probe", seed, 0.01, 100) != 0) {
         std::fprintf(stderr, "failed: %s\n", sl_last_error(client));
         sl_destroy(client);
         return 1;

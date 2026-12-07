@@ -50,12 +50,15 @@ void Client::connect(const std::string& host, std::uint16_t port, int timeout_ms
     socket_.connect(host_, port_, timeout_ms_);
 }
 
-void Client::request(Mode mode, double time, const std::string& name, const double seed[3]) {
+void Client::request(Mode mode, double time, const std::string& name, const double seed[3],
+                     double step_size, std::int32_t steps) {
     if (!has_endpoint_) throw std::runtime_error("connect() has not been called");
     if (name.empty() || name.size() > 1024 || name.find('\0') != std::string::npos)
         throw std::runtime_error("object name must contain 1 to 1024 UTF-8 bytes");
     if (!std::isfinite(time) || !seed || !std::isfinite(seed[0]) || !std::isfinite(seed[1]) ||
         !std::isfinite(seed[2])) throw std::runtime_error("time and seed must be finite");
+    if (!std::isfinite(step_size) || step_size == 0 || steps < 1)
+        throw std::runtime_error("integration step size must be finite and nonzero and steps must be positive");
 
     bool fresh = false;
     if (!socket_.is_open()) {
@@ -64,7 +67,7 @@ void Client::request(Mode mode, double time, const std::string& name, const doub
         fresh = true;
     }
     try {
-        exchange(mode, time, name, seed);
+        exchange(mode, time, name, seed, step_size, steps);
         return;
     } catch (const BuilderError&) {
         throw;
@@ -76,7 +79,7 @@ void Client::request(Mode mode, double time, const std::string& name, const doub
     // The old connection was stale (e.g. Builder restarted): retry once.
     socket_.connect(host_, port_, timeout_ms_);
     try {
-        exchange(mode, time, name, seed);
+        exchange(mode, time, name, seed, step_size, steps);
     } catch (const BuilderError&) {
         throw;
     } catch (const std::exception&) {
@@ -86,7 +89,8 @@ void Client::request(Mode mode, double time, const std::string& name, const doub
     }
 }
 
-void Client::exchange(Mode mode, double time, const std::string& name, const double seed[3]) {
+void Client::exchange(Mode mode, double time, const std::string& name, const double seed[3],
+                      double step_size, std::int32_t steps) {
     RequestHeader request{};
     request.magic = kRequestMagic;
     request.version = kProtocolVersion;
@@ -97,6 +101,8 @@ void Client::exchange(Mode mode, double time, const std::string& name, const dou
     request.nameBytes = static_cast<std::uint32_t>(name.size());
     request.flags = registered_.count(name) == 0 ? 1 : 0;
     if (request.flags) for (int i = 0; i < 3; ++i) request.seed[i] = seed[i];
+    request.stepSize = step_size;
+    request.steps = static_cast<std::uint32_t>(steps);
     socket_.send_all(&request, sizeof(request));
     socket_.send_all(name.data(), name.size());
 
