@@ -14,6 +14,9 @@ Protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Behaviour
 
+* **Seed** – place the 3D cursor at the desired world-space starting point before creating the object.
+  The first request records that origin as its seed. Moving the object does not change the seed;
+  renaming it creates a new streamline. The seed is retained in the Blender file for reconnections.
 * **Design mode** – the object shows a box with the outer dimensions reported by the Builder. Assign
   materials/shading to the object as usual; they are kept when the real geometry replaces the box.
 * **Geometry mode** – the object shows the real mesh.
@@ -25,26 +28,28 @@ Protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Install (Blender 4.2 or newer, Windows x64)
 
-1. Build or take `dist/streamline_plugin-1.0.0.zip` (see below).
+1. Build or take `dist/streamline_plugin-2.0.0.zip` (see below).
 2. Blender: *Edit > Preferences > Get Extensions*, open the drop-down (top right) and choose
    *Install from Disk…*, select the zip. Enable the add-on.
-   (Command line: `blender --command extension install-file -r user_default --enable streamline_plugin-1.0.0.zip`.)
+   (Command line: `blender --command extension install-file -r user_default --enable streamline_plugin-2.0.0.zip`.)
 3. 3D Viewport: press `N`, open the **Streamline** tab, click *Create Streamline Object*.
 
 The extension asks for the "network" permission; it only connects to localhost. After installing a new
 version restart Blender (the DLL stays loaded while Blender runs).
+Both builders and the plugin must use protocol version 2; rebuild and reinstall the extension.
 
 ## Build
 
 Requires Visual Studio with the C++ workload (CMake and Ninja from VS are used) and Blender.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build.ps1            # DLL + dist\streamline_plugin-1.0.0.zip
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1            # DLL + dist\streamline_plugin-2.0.0.zip
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -SkipPackage
 ```
 
 `-Blender` selects another `blender.exe`. `build\streamline_probe.exe [port] [design|geometry] [time]` is a
-command line smoke test for a running Builder.
+command line smoke test for a running Builder. If a copied build directory has a stale CMake cache,
+use `-BuildDir` to select a fresh build directory.
 
 ## Test
 
@@ -52,4 +57,10 @@ Start StreamlineBuilder, then:
 
 ```powershell
 & "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python scripts\test_blender.py
+```
+
+With BoonOrg.StreamlineBuilder running on port 48750 using its `tests\time-field.i` input:
+
+```powershell
+& "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python-exit-code 1 --python scripts\test_streamline.py -- 48750
 ```

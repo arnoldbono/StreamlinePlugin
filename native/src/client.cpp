@@ -42,6 +42,7 @@ Mesh make_box(const float lo[3], const float hi[3]) {
 }
 
 void Client::connect(const std::string& host, std::uint16_t port, int timeout_ms) {
+    registered_.clear();
     host_ = host;
     port_ = port;
     timeout_ms_ = timeout_ms;
@@ -49,36 +50,43 @@ void Client::connect(const std::string& host, std::uint16_t port, int timeout_ms
     socket_.connect(host_, port_, timeout_ms_);
 }
 
-void Client::request(Mode mode, double time) {
+void Client::request(Mode mode, double time, const std::string& name, const double seed[3]) {
     if (!has_endpoint_) throw std::runtime_error("connect() has not been called");
+    if (name.empty() || name.size() > 1024 || name.find('\0') != std::string::npos)
+        throw std::runtime_error("object name must contain 1 to 1024 UTF-8 bytes");
+    if (!std::isfinite(time) || !seed || !std::isfinite(seed[0]) || !std::isfinite(seed[1]) ||
+        !std::isfinite(seed[2])) throw std::runtime_error("time and seed must be finite");
 
     bool fresh = false;
     if (!socket_.is_open()) {
         socket_.connect(host_, port_, timeout_ms_);
+        registered_.clear();
         fresh = true;
     }
     try {
-        exchange(mode, time);
+        exchange(mode, time, name, seed);
         return;
     } catch (const BuilderError&) {
         throw;
     } catch (const std::exception&) {
         socket_.close();
+        registered_.clear();
         if (fresh) throw;
     }
     // The old connection was stale (e.g. Builder restarted): retry once.
     socket_.connect(host_, port_, timeout_ms_);
     try {
-        exchange(mode, time);
+        exchange(mode, time, name, seed);
     } catch (const BuilderError&) {
         throw;
     } catch (const std::exception&) {
         socket_.close();
+        registered_.clear();
         throw;
     }
 }
 
-void Client::exchange(Mode mode, double time) {
+void Client::exchange(Mode mode, double time, const std::string& name, const double seed[3]) {
     RequestHeader request{};
     request.magic = kRequestMagic;
     request.version = kProtocolVersion;
@@ -86,7 +94,11 @@ void Client::exchange(Mode mode, double time) {
                                                                    : RequestType::Geometry);
     request.reserved = 0;
     request.time = time;
+    request.nameBytes = static_cast<std::uint32_t>(name.size());
+    request.flags = registered_.count(name) == 0 ? 1 : 0;
+    if (request.flags) for (int i = 0; i < 3; ++i) request.seed[i] = seed[i];
     socket_.send_all(&request, sizeof(request));
+    socket_.send_all(name.data(), name.size());
 
     ResponseHeader header{};
     socket_.recv_all(&header, sizeof(header));
@@ -96,6 +108,7 @@ void Client::exchange(Mode mode, double time) {
     if (header.status != static_cast<std::uint32_t>(Status::Ok))
         throw BuilderError("Builder reported error status " + std::to_string(header.status));
     if (header.type != request.type) throw std::runtime_error("response type mismatch");
+    registered_.insert(name);
 
     for (int i = 0; i < 3; ++i) {
         if (!std::isfinite(header.boundsMin[i]) || !std::isfinite(header.boundsMax[i]) ||

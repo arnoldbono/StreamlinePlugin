@@ -9,9 +9,10 @@ int main(int argc, char** argv) {
     const unsigned short port = argc > 1 ? static_cast<unsigned short>(std::atoi(argv[1])) : 48750;
     const int mode = (argc > 2 && std::strcmp(argv[2], "design") == 0) ? SL_MODE_DESIGN : SL_MODE_GEOMETRY;
     const double time = argc > 3 ? std::atof(argv[3]) : 0.0;
+    const double seed[3] = {0.1, 0.1, 1.0};
 
     SlClient* client = sl_create();
-    if (sl_connect(client, "127.0.0.1", port, 5000) != 0 || sl_request(client, mode, time) != 0) {
+    if (sl_connect(client, "127.0.0.1", port, 60000) != 0 || sl_request(client, mode, time, "Probe", seed) != 0) {
         std::fprintf(stderr, "failed: %s\n", sl_last_error(client));
         sl_destroy(client);
         return 1;

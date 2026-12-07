@@ -26,12 +26,15 @@ def _load_library():
 
     c_float_p = ctypes.POINTER(ctypes.c_float)
     lib.sl_protocol_version.restype = ctypes.c_uint32
+    if lib.sl_protocol_version() != 2:
+        raise StreamlineError("The native client DLL uses an incompatible protocol; rebuild the extension")
     lib.sl_create.restype = ctypes.c_void_p
     lib.sl_destroy.argtypes = [ctypes.c_void_p]
     lib.sl_connect.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint16, ctypes.c_int]
     lib.sl_disconnect.argtypes = [ctypes.c_void_p]
     lib.sl_is_connected.argtypes = [ctypes.c_void_p]
-    lib.sl_request.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_double]
+    lib.sl_request.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_double, ctypes.c_char_p,
+                               ctypes.POINTER(ctypes.c_double)]
     lib.sl_vertex_count.argtypes = [ctypes.c_void_p]
     lib.sl_vertex_count.restype = ctypes.c_uint32
     lib.sl_triangle_count.argtypes = [ctypes.c_void_p]
@@ -82,7 +85,7 @@ class Client:
     def _error(self):
         return self._lib.sl_last_error(self._handle).decode("utf-8", "replace")
 
-    def request(self, mode, time_seconds, port, timeout_seconds):
+    def request(self, mode, time_seconds, port, timeout_seconds, name, seed):
         """Fetch a mesh. Reconnects if the port changed or the connection was never made."""
         endpoint = (port, timeout_seconds)
         if self._endpoint != endpoint:
@@ -90,7 +93,8 @@ class Client:
             if self._lib.sl_connect(self._handle, b"127.0.0.1", port, int(timeout_seconds * 1000)) != 0:
                 raise StreamlineError(self._error())
             self._endpoint = endpoint
-        if self._lib.sl_request(self._handle, mode, time_seconds) != 0:
+        seed_array = (ctypes.c_double * 3)(*seed)
+        if self._lib.sl_request(self._handle, mode, time_seconds, name.encode("utf-8"), seed_array) != 0:
             raise StreamlineError(self._error())
         return self._read_mesh()
 

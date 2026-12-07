@@ -8,6 +8,7 @@
 param(
     [string]$Blender = "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe",
     [string]$Config = "Release",
+    [string]$BuildDir = "",
     [switch]$SkipPackage
 )
 $ErrorActionPreference = "Stop"
@@ -17,7 +18,7 @@ $vsRoot = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.
 if (-not $vsRoot) { throw "Visual Studio with the C++ workload was not found." }
 $vcvars = Join-Path $vsRoot "VC\Auxiliary\Build\vcvars64.bat"
 $cmakeDir = Join-Path $vsRoot "Common7\IDE\CommonExtensions\Microsoft\CMake"
-$buildDir = Join-Path $root "build"
+$buildDir = if ($BuildDir) { [System.IO.Path]::GetFullPath($BuildDir) } else { Join-Path $root "build" }
 
 $env:PATH = "$cmakeDir\CMake\bin;$cmakeDir\Ninja;" + $env:PATH
 $cmd = "call `"$vcvars`" >nul && " +

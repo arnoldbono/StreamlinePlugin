@@ -6,7 +6,7 @@
 
 namespace streamline {
 
-constexpr std::uint32_t kProtocolVersion = 1;
+constexpr std::uint32_t kProtocolVersion = 2;
 constexpr std::uint32_t kRequestMagic = 0x51524C53;   // bytes "SLRQ"
 constexpr std::uint32_t kResponseMagic = 0x53524C53;  // bytes "SLRS"
 
@@ -33,6 +33,9 @@ struct RequestHeader {
     std::uint32_t type;
     std::uint32_t reserved;
     double time;  // seconds
+    std::uint32_t nameBytes;
+    std::uint32_t flags;
+    double seed[3];
 };
 
 struct ResponseHeader {
@@ -47,7 +50,7 @@ struct ResponseHeader {
 };
 #pragma pack(pop)
 
-static_assert(sizeof(RequestHeader) == 24, "RequestHeader must be 24 bytes");
+static_assert(sizeof(RequestHeader) == 56, "RequestHeader must be 56 bytes");
 static_assert(sizeof(ResponseHeader) == 48, "ResponseHeader must be 48 bytes");
 
 }  // namespace streamline

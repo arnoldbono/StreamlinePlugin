@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "streamline_plugin"
-version = "1.0.0"
+version = "2.0.0"
 name = "Streamline Plugin"
 tagline = "Live geometry from StreamlineBuilder over a localhost TCP socket"
 maintainer = "Streamline <streamline@example.com>"

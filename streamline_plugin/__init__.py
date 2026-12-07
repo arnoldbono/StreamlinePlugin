@@ -3,6 +3,7 @@
 import bpy
 from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
+import numpy as np
 
 from . import meshing, native
 
@@ -30,7 +31,9 @@ def _ensure_target(context):
         return settings.target
     mesh = bpy.data.meshes.new("Streamline")
     obj = bpy.data.objects.new("Streamline", mesh)
+    obj.location = context.scene.cursor.location
     context.scene.collection.objects.link(obj)
+    context.view_layer.update()
     settings.target = obj
     return obj
 
@@ -45,9 +48,23 @@ def refresh(scene, report=None):
     mode = _effective_mode(settings)
     time_seconds = _scene_time(scene, settings)
     try:
-        mesh = native.get_client().request(mode, time_seconds, settings.port, settings.timeout)
+        if obj.get("_streamline_seed_name") != obj.name:
+            obj["_streamline_seed_name"] = obj.name
+            obj["_streamline_seed"] = tuple(obj.matrix_world.translation)
+        mesh = native.get_client().request(mode, time_seconds, settings.port, settings.timeout,
+                                           obj.name, obj["_streamline_seed"])
+        world = np.asarray(obj.matrix_world, dtype=np.float64)
+        inverse = np.linalg.inv(world)
+        mesh.positions = (mesh.positions @ inverse[:3, :3].T + inverse[:3, 3]).astype(np.float32)
+        mesh.normals = mesh.normals @ world[:3, :3]
+        lengths = np.linalg.norm(mesh.normals, axis=1)
+        if np.any(lengths == 0):
+            raise native.StreamlineError("Builder sent a zero-length normal")
+        mesh.normals = (mesh.normals / lengths[:, None]).astype(np.float32)
+        if np.linalg.det(world[:3, :3]) < 0:
+            mesh.indices = mesh.indices.reshape(-1, 3)[:, [0, 2, 1]].ravel()
         meshing.apply_mesh(obj.data, mesh)
-    except (native.StreamlineError, OSError) as error:
+    except (native.StreamlineError, OSError, np.linalg.LinAlgError) as error:
         settings.status = f"Error: {error}"
         if report:
             report({"ERROR"}, str(error))
