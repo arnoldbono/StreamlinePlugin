@@ -20,13 +20,20 @@ Protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 * **Design mode** – the object shows a box with the outer dimensions reported by the Builder. Assign
   materials/shading to the object as usual; they are kept when the real geometry replaces the box.
 * **Geometry mode** – the object shows the real mesh.
-* **Integration** – *Integration Step Size* (default `0.01`, signed and nonzero) and
-  *Integration Steps* (default `100`) control each request. Negative step sizes integrate backwards.
+* **Streamline objects** – every click on *Create Streamline Object* adds another mesh object; any mesh
+  object can also be turned into a streamline with the *Streamline* checkbox in the Properties editor's
+  Object tab. *Update Now*, frame changes and renders refresh all streamline objects in the scene.
+* **Integration** – each streamline object has its own *Step Size* (default `0.01`, signed and nonzero) and
+  *Steps* (default `100`) in the *Streamline* panel of the Object tab. Negative step sizes integrate
+  backwards, so one streamline can run forwards and another backwards.
 * **Rendering** – with *Real Geometry When Rendering* (default) the real geometry is used for renders even
   in Design mode. Before every rendered frame the Plugin requests a fresh mesh for that frame's time
   (`(frame - start frame) / fps + time offset`, in seconds) and goes back to the box afterwards.
 * In the viewport the geometry is refreshed on every frame change (*Update On Frame Change*) or with
   *Update Now*.
+* **Connection** – the Streamline tab shows *Disconnect* while connected and *Connect* otherwise (after
+  *Disconnect* or after a request failed and dropped the connection). *Connect* opens a fresh
+  connection; *Update Now* also reconnects automatically.
 
 ## Install (Blender 4.2 or newer, Windows x64)
 

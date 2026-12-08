@@ -22,13 +22,14 @@ scene.cursor.location = (1, 0, 0)
 scene.render.fps = 1
 scene.frame_start = 1
 settings = scene.streamline
-assert abs(settings.integration_step_size - 0.01) < 1e-6
-assert settings.integration_steps == 100
 settings.port = port
 settings.mode = "GEOMETRY"
 settings.auto_update = False
 bpy.ops.streamline.create_object()
-obj = settings.target
+obj = bpy.context.object
+assert obj.streamline.enabled
+assert abs(obj.streamline.integration_step_size - 0.01) < 1e-6
+assert obj.streamline.integration_steps == 100
 assert settings.status.startswith("OK"), settings.status
 assert tuple(obj["_streamline_seed"]) == (1, 0, 0), obj["_streamline_seed"]
 
@@ -39,20 +40,20 @@ def world_positions():
 
 initial = world_positions()
 assert len(initial) > 0
-settings.integration_steps = 40
+obj.streamline.integration_steps = 40
 assert addon.refresh(scene), settings.status
 short = world_positions()
 assert initial[:, 2].max() > short[:, 2].max() + 0.4, "integration steps did not affect geometry"
-settings.integration_step_size = 0.05
+obj.streamline.integration_step_size = 0.05
 assert addon.refresh(scene), settings.status
 initial = world_positions()
 assert initial[:, 2].max() > short[:, 2].max() + 1.0, "integration step size did not affect geometry"
-settings.integration_step_size = -0.05
+obj.streamline.integration_step_size = -0.05
 assert addon.refresh(scene), settings.status
 assert world_positions()[:, 2].min() < -1.0, "negative step size did not integrate backwards"
-settings.integration_step_size = 0.0
+obj.streamline.integration_step_size = 0.0
 assert not addon.refresh(scene) and settings.status.startswith("Error"), "zero step size was accepted"
-settings.integration_step_size = 0.05
+obj.streamline.integration_step_size = 0.05
 assert addon.refresh(scene), settings.status
 for polygon in obj.data.polygons[:100]:
     indices = polygon.vertices
@@ -79,8 +80,21 @@ for polygon in obj.data.polygons[:100]:
     normal = obj.data.corner_normals[polygon.loop_start].vector
     assert (b - a).cross(c - a).dot(normal) > 0, "negative scale reversed the triangle winding"
 addon.native.get_client().disconnect()
+assert not addon.native.get_client().connected
+bpy.ops.streamline.connect()
+assert addon.native.get_client().connected, settings.status
 assert addon.refresh(scene), settings.status
 assert np.allclose(world_positions(), timed, atol=1e-4), "reconnection lost the seed"
+settings.port = port + 1
+try:
+    bpy.ops.streamline.connect()
+    raise AssertionError("connecting to a dead port succeeded")
+except RuntimeError:
+    assert settings.status.startswith("Error"), settings.status
+assert not addon.native.get_client().connected
+settings.port = port
+assert addon.refresh(scene), "Update Now did not reconnect: " + settings.status
+assert addon.native.get_client().connected
 
 obj.name = "RenamedStreamline"
 assert addon.refresh(scene), settings.status
@@ -88,6 +102,25 @@ assert tuple(obj["_streamline_seed"]) == (5, -2, 1), obj["_streamline_seed"]
 renamed = world_positions()
 assert renamed.shape != timed.shape or not np.allclose(renamed, timed, atol=1e-4), \
     "rename did not create a new streamline"
+
+# Two streamline objects with opposite step sizes are refreshed independently.
+obj.location = (1, 0, 0)
+obj.rotation_euler = (0, 0, 0)
+obj.scale = (1, 1, 1)
+obj.name = "Forward"
+obj.streamline.integration_step_size = 0.05
+bpy.context.view_layer.update()
+bpy.ops.streamline.create_object()
+backward = bpy.context.object
+assert backward != obj and backward.streamline.enabled
+backward.name = "Backward"
+backward.streamline.integration_step_size = -0.05
+assert addon.refresh(scene), settings.status
+assert settings.status.startswith("OK: 2 streamlines"), settings.status
+forward_z = np.array([(obj.matrix_world @ v.co).z for v in obj.data.vertices])
+backward_z = np.array([(backward.matrix_world @ v.co).z for v in backward.data.vertices])
+assert forward_z.min() > -0.5 and forward_z.max() > 1.0, "positive object did not integrate forwards"
+assert backward_z.max() < 0.5 and backward_z.min() < -1.0, "negative object did not integrate backwards"
 
 addon.unregister()
 print("Streamline integration test passed")

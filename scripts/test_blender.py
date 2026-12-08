@@ -39,7 +39,7 @@ settings.port = port
 
 # Design mode: a box with the outer dimensions at t=0.
 bpy.ops.streamline.create_object()
-obj = settings.target
+obj = bpy.context.object
 print(settings.status)
 check(len(obj.data.vertices) == 24 and len(obj.data.polygons) == 12, "design mode builds a 12-triangle box")
 check(abs(obj.dimensions.x - 2.0) < 1e-4, f"box is 2 wide at t=0 (got {obj.dimensions.x})")

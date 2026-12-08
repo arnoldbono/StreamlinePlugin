@@ -78,6 +78,14 @@ class Client:
         self._endpoint = None
         self._lib.sl_disconnect(self._handle)
 
+    def connect(self, port, timeout_seconds):
+        """Open a fresh connection, replacing any existing one."""
+        self._endpoint = None
+        self._lib.sl_disconnect(self._handle)
+        if self._lib.sl_connect(self._handle, b"127.0.0.1", port, int(timeout_seconds * 1000)) != 0:
+            raise StreamlineError(self._error())
+        self._endpoint = (port, timeout_seconds)
+
     @property
     def connected(self):
         return bool(self._lib.sl_is_connected(self._handle))
@@ -86,13 +94,9 @@ class Client:
         return self._lib.sl_last_error(self._handle).decode("utf-8", "replace")
 
     def request(self, mode, time_seconds, port, timeout_seconds, name, seed, step_size, steps):
-        """Fetch a mesh. Reconnects if the port changed or the connection was never made."""
-        endpoint = (port, timeout_seconds)
-        if self._endpoint != endpoint:
-            self._lib.sl_disconnect(self._handle)
-            if self._lib.sl_connect(self._handle, b"127.0.0.1", port, int(timeout_seconds * 1000)) != 0:
-                raise StreamlineError(self._error())
-            self._endpoint = endpoint
+        """Fetch a mesh. Reconnects if the port changed or the connection was lost or closed."""
+        if self._endpoint != (port, timeout_seconds) or not self.connected:
+            self.connect(port, timeout_seconds)
         seed_array = (ctypes.c_double * 3)(*seed)
         if self._lib.sl_request(self._handle, mode, time_seconds, name.encode("utf-8"),
                                 seed_array, step_size, steps) != 0:
