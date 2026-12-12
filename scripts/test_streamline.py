@@ -33,6 +33,34 @@ assert obj.streamline.integration_steps == 100
 assert settings.status.startswith("OK"), settings.status
 assert tuple(obj["_streamline_seed"]) == (1, 0, 0), obj["_streamline_seed"]
 
+settings.mode = "DESIGN"
+assert addon.refresh(scene), settings.status
+design = np.array([obj.matrix_world @ vertex.co for vertex in obj.data.vertices])
+assert np.allclose(np.linalg.norm(design - (1, 0, 0), axis=1), 0.05, atol=1e-5), \
+    "design mode did not build a sphere with the tube radius at the seed"
+camera = bpy.data.objects.new("TestCamera", bpy.data.cameras.new("TestCamera"))
+scene.collection.objects.link(camera)
+camera.location = (1, 0, 10)
+scene.camera = camera
+scene.render.engine = "BLENDER_WORKBENCH"
+scene.render.resolution_x = scene.render.resolution_y = 32
+rendered_vertices = []
+
+
+def record_render(s, depsgraph=None):
+    rendered_vertices.append(len(obj.data.vertices))
+
+
+bpy.app.handlers.render_pre.append(record_render)
+try:
+    bpy.ops.render.render()
+finally:
+    bpy.app.handlers.render_pre.remove(record_render)
+assert rendered_vertices and rendered_vertices[0] != len(design), "render did not use real streamline geometry"
+assert len(obj.data.vertices) == len(design), "design sphere was not restored after rendering"
+settings.mode = "GEOMETRY"
+assert addon.refresh(scene), settings.status
+
 
 def world_positions():
     return np.array([obj.matrix_world @ vertex.co for vertex in obj.data.vertices])
@@ -79,10 +107,10 @@ for polygon in obj.data.polygons[:100]:
     a, b, c = (obj.data.vertices[i].co for i in polygon.vertices)
     normal = obj.data.corner_normals[polygon.loop_start].vector
     assert (b - a).cross(c - a).dot(normal) > 0, "negative scale reversed the triangle winding"
-addon.native.get_client().disconnect()
-assert not addon.native.get_client().connected
+addon.client.get_client().disconnect()
+assert not addon.client.get_client().connected
 bpy.ops.streamline.connect()
-assert addon.native.get_client().connected, settings.status
+assert addon.client.get_client().connected, settings.status
 assert addon.refresh(scene), settings.status
 assert np.allclose(world_positions(), timed, atol=1e-4), "reconnection lost the seed"
 settings.port = port + 1
@@ -91,10 +119,10 @@ try:
     raise AssertionError("connecting to a dead port succeeded")
 except RuntimeError:
     assert settings.status.startswith("Error"), settings.status
-assert not addon.native.get_client().connected
+assert not addon.client.get_client().connected
 settings.port = port
 assert addon.refresh(scene), "Update Now did not reconnect: " + settings.status
-assert addon.native.get_client().connected
+assert addon.client.get_client().connected
 
 obj.name = "RenamedStreamline"
 assert addon.refresh(scene), settings.status

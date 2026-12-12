@@ -11,8 +11,5 @@ blender_version_min = "4.2.0"
 
 license = ["SPDX:GPL-3.0-or-later"]
 
-# The native client is a Windows x64 DLL.
-platforms = ["windows-x64"]
-
 [permissions]
 network = "Connects to StreamlineBuilder on localhost to fetch geometry"

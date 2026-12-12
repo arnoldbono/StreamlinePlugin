@@ -7,7 +7,7 @@ def apply_mesh(blender_mesh, mesh):
     """Replace the geometry of `blender_mesh` in place.
 
     Materials and other datablock settings are kept, so shading assigned to the
-    design-mode box carries over to the real geometry.
+    design-mode sphere carries over to the real geometry.
     Returns the number of degenerate triangles that were skipped.
     """
     n_vert = len(mesh.positions)

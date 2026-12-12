@@ -37,19 +37,19 @@ scene.frame_end = 3
 settings = scene.streamline
 settings.port = port
 
-# Design mode: a box with the outer dimensions at t=0.
+# Design mode: a sphere with the reported bounds at t=0.
 bpy.ops.streamline.create_object()
 obj = bpy.context.object
 print(settings.status)
-check(len(obj.data.vertices) == 24 and len(obj.data.polygons) == 12, "design mode builds a 12-triangle box")
-check(abs(obj.dimensions.x - 2.0) < 1e-4, f"box is 2 wide at t=0 (got {obj.dimensions.x})")
+check(len(obj.data.vertices) == 114 and len(obj.data.polygons) == 224, "design mode builds a sphere")
+check(abs(obj.dimensions.x - 2.0) < 1e-4, f"design sphere is 2 wide at t=0 (got {obj.dimensions.x})")
 
 # Shading assigned in design mode must survive the switch to real geometry.
 material = bpy.data.materials.new("TestShading")
 obj.data.materials.append(material)
 
 scene.frame_set(31)  # t = 30 s -> radius 5.5
-check(abs(obj.dimensions.x - 11.0) < 1e-4, f"frame change updates the box (got {obj.dimensions.x})")
+check(abs(obj.dimensions.x - 11.0) < 1e-4, f"frame change updates the design sphere (got {obj.dimensions.x})")
 
 settings.mode = "GEOMETRY"
 bpy.ops.streamline.update()
@@ -90,7 +90,7 @@ check(len(seen) == 3, "three frames rendered")
 check(all(v == 2145 for _, v, _ in seen), "real geometry used while rendering")
 check([d for _, _, d in seen] == sorted(set(d for _, _, d in seen)) and len(set(d for _, _, d in seen)) == 3,
       "geometry grows from frame to frame")
-check(len(obj.data.vertices) == 24, "back to the design box after rendering")
+check(len(obj.data.vertices) == 114, "back to the design sphere after rendering")
 
 # Builder gone: errors are reported, not raised.
 settings.port = port + 1

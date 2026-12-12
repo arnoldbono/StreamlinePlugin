@@ -1,0 +1,174 @@
+"""Protocol test of addon/client.py against an in-process fake Builder (no Builder needed).
+
+    python scripts/test_client.py
+    blender -b --factory-startup --python-exit-code 1 --python scripts/test_client.py
+"""
+
+import importlib.util
+import os
+import socket
+import struct
+import threading
+
+import numpy as np
+
+root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+spec = importlib.util.spec_from_file_location("streamline_client", os.path.join(root, "addon", "client.py"))
+client = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(client)
+
+REQUEST = struct.Struct("<IIIIdII3ddI")
+RESPONSE = struct.Struct("<IIIIII3f3f")
+
+POSITIONS = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype="<f4")
+NORMALS = np.array([[0, 0, 1]] * 4, dtype="<f4")
+INDICES = np.array([0, 1, 2, 0, 2, 3], dtype="<u4")
+
+
+class FakeBuilder:
+    """Serves one connection at a time; `behaviour` can tweak the next response."""
+
+    def __init__(self):
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen()
+        self.port = self.listener.getsockname()[1]
+        self.requests = []
+        self.status = 0
+        self.indices = INDICES
+        self.drop_after_request = False
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while True:
+            try:
+                connection, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(connection,), daemon=True).start()
+
+    @staticmethod
+    def _read(connection, size):
+        data = b""
+        while len(data) < size:
+            chunk = connection.recv(size - len(data))
+            if not chunk:
+                raise ConnectionError
+            data += chunk
+        return data
+
+    def _serve(self, connection):
+        try:
+            while True:
+                fields = REQUEST.unpack(self._read(connection, REQUEST.size))
+                name = self._read(connection, fields[5]).decode("utf-8")
+                self.requests.append((fields, name))
+                if self.drop_after_request:
+                    self.drop_after_request = False
+                    return
+                geometry = fields[2] == 1
+                bounds = (-1, -2, -3, 4, 5, 6) if geometry else (-1, 0, 1, 3, 4, 5)
+                header = RESPONSE.pack(0x53524C53, 3, self.status, fields[2],
+                                       len(POSITIONS) if geometry else 0,
+                                       len(self.indices) // 3 if geometry else 0, *bounds)
+                connection.sendall(header)
+                if geometry and self.status == 0:
+                    connection.sendall(POSITIONS.tobytes() + NORMALS.tobytes() + self.indices.tobytes())
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            connection.close()
+
+    def close(self):
+        self.listener.close()
+
+
+failed = False
+
+
+def check(condition, message):
+    global failed
+    print(("PASS " if condition else "FAIL ") + message)
+    failed = failed or not condition
+
+
+def raises(function, text):
+    try:
+        function()
+    except client.StreamlineError as error:
+        return text in str(error)
+    return False
+
+
+builder = FakeBuilder()
+c = client.Client()
+args = (client.SL_MODE_GEOMETRY, 1.5, builder.port, 5.0, "Name", (1, 2, 3), 0.01, 100)
+
+mesh = c.request(*args)
+check(c.connected, "connected after first request")
+check(np.array_equal(mesh.positions, POSITIONS) and mesh.positions.dtype == np.float32, "positions received")
+check(np.array_equal(mesh.normals, NORMALS), "normals received")
+check(mesh.indices.dtype == np.int32 and list(mesh.indices) == list(INDICES), "indices received as int32")
+check(mesh.bounds == ((-1.0, -2.0, -3.0), (4.0, 5.0, 6.0)), "bounds received")
+fields, name = builder.requests[0]
+check(fields[:3] == (0x51524C53, 3, 1) and fields[4] == 1.5 and name == "Name", "request header and name")
+check(fields[6] == 1 and fields[7:10] == (1.0, 2.0, 3.0) and fields[10] == 0.01 and fields[11] == 100,
+      "first request registers the seed with the integration parameters")
+
+c.request(*args)
+fields, _ = builder.requests[1]
+check(fields[6] == 0 and fields[7:10] == (0.0, 0.0, 0.0), "second request sends the name only")
+
+sphere = c.request(client.SL_MODE_DESIGN, *args[1:])
+check(builder.requests[2][0][2] == 2, "design mode requests bounds")
+check(sphere.bounds == ((-1.0, 0.0, 1.0), (3.0, 4.0, 5.0)), "sphere bounds")
+check(np.allclose(np.linalg.norm(sphere.positions - (1, 2, 3), axis=1), 2), "sphere has the requested center and radius")
+check(np.allclose(sphere.normals, (sphere.positions - (1, 2, 3)) / 2), "sphere normals are radial")
+triangles = sphere.indices.reshape(-1, 3)
+a, b, cc = (sphere.positions[triangles[:, i]] for i in range(3))
+check(np.all(np.einsum("ij,ij->i", np.cross(b - a, cc - a), sphere.normals[triangles[:, 0]]) > 0),
+      "sphere triangles are nondegenerate and wind outwards")
+
+# A dropped connection (Builder restart) is replaced once, registering the seed again.
+builder.drop_after_request = True
+mesh = c.request(*args)
+check(len(mesh.positions) == 4, "stale connection is retried")
+check(builder.requests[-1][0][6] == 1, "seed registered again after reconnect")
+
+# Builder errors keep the connection and are not retried.
+builder.status = 1
+count = len(builder.requests)
+check(raises(lambda: c.request(*args), "status 1"), "Builder error status is reported")
+check(len(builder.requests) == count + 1 and c.connected, "Builder error is not retried and keeps the connection")
+builder.status = 0
+
+builder.indices = np.array([0, 1, 9], dtype="<u4")
+check(raises(lambda: c.request(*args), "out-of-range"), "out-of-range index is rejected")
+check(not c.connected, "connection dropped after a protocol error")
+builder.indices = INDICES
+
+# Argument validation.
+check(raises(lambda: c.request(client.SL_MODE_GEOMETRY, 0, builder.port, 5.0, "", (0, 0, 0), 0.01, 1), "object name"),
+      "empty name rejected")
+check(raises(lambda: c.request(client.SL_MODE_GEOMETRY, float("nan"), builder.port, 5.0, "x", (0, 0, 0), 0.01, 1),
+             "finite"), "non-finite time rejected")
+check(raises(lambda: c.request(client.SL_MODE_GEOMETRY, 0, builder.port, 5.0, "x", (0, 0, 0), 0.0, 1), "nonzero"),
+      "zero step size rejected")
+check(raises(lambda: c.request(client.SL_MODE_GEOMETRY, 0, builder.port, 5.0, "x", (0, 0, 0), 0.01, 0), "positive"),
+      "zero steps rejected")
+
+c.disconnect()
+check(not c.connected, "disconnect closes the connection")
+check(len(c.request(*args).positions) == 4, "request reconnects automatically")
+
+builder.close()
+c.close()
+dead = socket.socket()
+dead.bind(("127.0.0.1", 0))
+dead_port = dead.getsockname()[1]
+dead.close()
+check(raises(lambda: c.connect(dead_port, 2.0), "to StreamlineBuilder"), "dead port reports an error")
+check(not c.connected, "not connected after failed connect")
+
+print("RESULT:", "FAILED" if failed else "ALL PASSED")
+raise SystemExit(1 if failed else 0)

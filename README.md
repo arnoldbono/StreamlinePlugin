@@ -3,12 +3,14 @@
 Blender add-on that shows live geometry produced by **StreamlineBuilder** (a separate C# TCP server,
 see the StreamlineBuilder repo). The Plugin is the TCP client; everything runs on `127.0.0.1`.
 
-Blender has no C++ add-on API, so the Plugin has two layers:
+Blender has no C++ add-on API, and the add-on does not need one: it is pure Python (`socket`, `struct` and
+NumPy, which ships with Blender), so it is platform independent and has no build step.
 
-* `native/` – C++17 client library `streamline_client.dll` (Winsock client, wire protocol, validation,
-  design-mode box). Flat C API in `native/include/streamline_client.h`.
-* `addon/` – thin Python extension that loads the DLL via `ctypes` and converts the received triangles and
-  vertex normals into a Blender mesh (`foreach_set` + custom normals).
+* `addon/client.py` – TCP client for the wire protocol: validation, stale-connection retry and the
+  design-mode sphere. Has no `bpy` dependency.
+* `addon/meshing.py` – converts the received triangles and vertex normals into a Blender mesh
+  (`foreach_set` + custom normals).
+* `addon/__init__.py` – the Blender extension (operators, panels, handlers).
 
 Protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
@@ -17,8 +19,8 @@ Protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 * **Seed** – place the 3D cursor at the desired world-space starting point before creating the object.
   The first request records that origin as its seed. Moving the object does not change the seed;
   renaming it creates a new streamline. The seed is retained in the Blender file for reconnections.
-* **Design mode** – the object shows a box with the outer dimensions reported by the Builder. Assign
-  materials/shading to the object as usual; they are kept when the real geometry replaces the box.
+* **Design mode** – the object shows a sphere at the seed with the tube radius, without integration. Assign
+  materials/shading to the object as usual; they are kept when the real geometry replaces the sphere.
 * **Geometry mode** – the object shows the real mesh.
 * **Streamline objects** – every click on *Create Streamline Object* adds another mesh object; any mesh
   object can also be turned into a streamline with the *Streamline* checkbox in the Properties editor's
@@ -28,14 +30,14 @@ Protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md).
   backwards, so one streamline can run forwards and another backwards.
 * **Rendering** – with *Real Geometry When Rendering* (default) the real geometry is used for renders even
   in Design mode. Before every rendered frame the Plugin requests a fresh mesh for that frame's time
-  (`(frame - start frame) / fps + time offset`, in seconds) and goes back to the box afterwards.
+  (`(frame - start frame) / fps + time offset`, in seconds) and goes back to the sphere afterwards.
 * In the viewport the geometry is refreshed on every frame change (*Update On Frame Change*) or with
   *Update Now*.
 * **Connection** – the Streamline tab shows *Disconnect* while connected and *Connect* otherwise (after
   *Disconnect* or after a request failed and dropped the connection). *Connect* opens a fresh
   connection; *Update Now* also reconnects automatically.
 
-## Install (Blender 4.2 or newer, Windows x64)
+## Install (Blender 4.2 or newer)
 
 1. Build or take `dist/streamline_plugin-2.0.0.zip` (see below).
 2. Blender: *Edit > Preferences > Get Extensions*, open the drop-down (top right) and choose
@@ -43,27 +45,29 @@ Protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md).
    (Command line: `blender --command extension install-file -r user_default --enable streamline_plugin-2.0.0.zip`.)
 3. 3D Viewport: press `N`, open the **Streamline** tab, click *Create Streamline Object*.
 
-The extension asks for the "network" permission; it only connects to localhost. After installing a new
-version restart Blender (the DLL stays loaded while Blender runs).
-The builder and the plugin must use protocol version 3; rebuild and reinstall the extension.
+The extension asks for the "network" permission; it only connects to localhost.
+After installing a new version restart Blender or disable and re-enable the add-on.
+The builder and the plugin must use protocol version 3; reinstall the extension if they disagree.
 
-## Build
-
-Requires Visual Studio with the C++ workload (CMake and Ninja from VS are used) and Blender.
+## Package
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -BuildDir C:\Development\StreamlinePlugin\build\local
-powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -BuildDir C:\Development\StreamlinePlugin\build\local -SkipPackage
+New-Item -ItemType Directory -Force dist | Out-Null
+& "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" --command extension build --source-dir addon --output-dir dist
 ```
 
-The first command builds the DLL and `dist\streamline_plugin-2.0.0.zip`; the second builds only the DLL.
-Adjust `-BuildDir` if the repository is elsewhere, or select a fresh directory if its CMake cache is stale.
-`-Blender` selects another `blender.exe`. `build\local\streamline_probe.exe [port] [design|geometry] [time]`
-is a command line smoke test for a running Builder.
+This creates `dist\streamline_plugin-2.0.0.zip`. `python scripts\probe.py [port] [design|geometry] [time]`
+(needs NumPy) is a command line smoke test for a running Builder.
 
 ## Test
 
-Start StreamlineBuilder, then:
+`scripts\test_client.py` checks the protocol client against an in-process fake Builder and needs no Builder:
+
+```powershell
+& "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python-exit-code 1 --python scripts\test_client.py
+```
+
+The integration tests need a running StreamlineBuilder:
 
 ```powershell
 & "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python scripts\test_blender.py

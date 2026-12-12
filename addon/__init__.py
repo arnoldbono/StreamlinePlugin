@@ -9,7 +9,7 @@ from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
 import numpy as np
 
-from . import meshing, native
+from . import client, meshing
 
 DEFAULT_PORT = 48750
 
@@ -19,8 +19,8 @@ _rendering = False
 
 def _effective_mode(settings):
     if settings.mode == "GEOMETRY" or (_rendering and settings.final_on_render):
-        return native.SL_MODE_GEOMETRY
-    return native.SL_MODE_DESIGN
+        return client.SL_MODE_GEOMETRY
+    return client.SL_MODE_DESIGN
 
 
 def _scene_time(scene, settings):
@@ -117,7 +117,7 @@ def _refresh(scene, report):
     for obj in objects:
         try:
             mesh, skipped = _refresh_object(obj, settings, mode, time_seconds)
-        except (native.StreamlineError, OSError, np.linalg.LinAlgError) as error:
+        except (client.StreamlineError, OSError, np.linalg.LinAlgError) as error:
             errors.append(f"{obj.name}: {error}")
             continue
         vertices += len(mesh.positions)
@@ -130,7 +130,7 @@ def _refresh(scene, report):
             report({"ERROR"}, settings.status)
         return False
 
-    kind = "geometry" if mode == native.SL_MODE_GEOMETRY else "design box"
+    kind = "geometry" if mode == client.SL_MODE_GEOMETRY else "design sphere"
     count = f"{len(objects)} streamlines, " if len(objects) > 1 else ""
     settings.status = f"OK: {count}{kind} at t={time_seconds:.2f}s, {vertices} vertices, {triangles} triangles"
     if dropped:
@@ -142,7 +142,7 @@ def _refresh_object(obj, settings, mode, time_seconds):
     if obj.get("_streamline_seed_name") != obj.name:
         obj["_streamline_seed_name"] = obj.name
         obj["_streamline_seed"] = tuple(obj.matrix_world.translation)
-    mesh = native.get_client().request(mode, time_seconds, settings.port, settings.timeout,
+    mesh = client.get_client().request(mode, time_seconds, settings.port, settings.timeout,
                                        obj.name, obj["_streamline_seed"],
                                        obj.streamline.integration_step_size, obj.streamline.integration_steps)
     world = np.asarray(obj.matrix_world, dtype=np.float64)
@@ -151,7 +151,7 @@ def _refresh_object(obj, settings, mode, time_seconds):
     mesh.normals = mesh.normals @ world[:3, :3]
     lengths = np.linalg.norm(mesh.normals, axis=1)
     if np.any(lengths == 0):
-        raise native.StreamlineError("Builder sent a zero-length normal")
+        raise client.StreamlineError("Builder sent a zero-length normal")
     mesh.normals = (mesh.normals / lengths[:, None]).astype(np.float32)
     if np.linalg.det(world[:3, :3]) < 0:
         mesh.indices = mesh.indices.reshape(-1, 3)[:, [0, 2, 1]].ravel()
@@ -192,7 +192,7 @@ def _on_render_finished(arg=None, depsgraph=None):
     _rendering = False
     scene = _scene_from_handler(arg)
     if scene.streamline.final_on_render:
-        refresh(scene)  # back to the design box when in design mode
+        refresh(scene)  # back to the design sphere when in design mode
 
 
 class StreamlineObjectSettings(bpy.types.PropertyGroup):
@@ -219,7 +219,7 @@ class StreamlineSettings(bpy.types.PropertyGroup):
     mode: EnumProperty(
         name="Mode",
         items=[
-            ("DESIGN", "Design", "Show a box with the outer dimensions so shading can be set up"),
+            ("DESIGN", "Design", "Show a sphere at the seed with the tube radius"),
             ("GEOMETRY", "Geometry", "Show the real geometry from the Builder"),
         ],
         default="DESIGN",
@@ -275,8 +275,8 @@ class STREAMLINE_OT_connect(bpy.types.Operator):
     def execute(self, context):
         settings = context.scene.streamline
         try:
-            native.get_client().connect(settings.port, settings.timeout)
-        except (native.StreamlineError, OSError) as error:
+            client.get_client().connect(settings.port, settings.timeout)
+        except (client.StreamlineError, OSError) as error:
             settings.status = f"Error: {error}"
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
@@ -290,7 +290,7 @@ class STREAMLINE_OT_disconnect(bpy.types.Operator):
     bl_description = "Close the connection to the Builder"
 
     def execute(self, context):
-        native.get_client().disconnect()
+        client.get_client().disconnect()
         context.scene.streamline.status = "Disconnected"
         return {"FINISHED"}
 
@@ -318,7 +318,7 @@ class STREAMLINE_PT_panel(bpy.types.Panel):
 
         row = layout.row(align=True)
         row.operator("streamline.update", icon="FILE_REFRESH")
-        if native.get_client().connected:
+        if client.get_client().connected:
             row.operator("streamline.disconnect", icon="X")
         else:
             row.operator("streamline.connect", icon="LINKED")
@@ -389,4 +389,4 @@ def unregister():
     del bpy.types.Scene.streamline
     for cls in reversed(_classes):
         bpy.utils.unregister_class(cls)
-    native.shutdown()
+    client.shutdown()

@@ -1,5 +1,4 @@
 build/
 dist/
-addon/lib/
 __pycache__/
 streamline_plugin/lib/streamline_client.dll
