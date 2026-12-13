@@ -59,6 +59,34 @@ New-Item -ItemType Directory -Force dist | Out-Null
 This creates `dist\streamline_plugin-2.0.0.zip`. `python scripts\probe.py [port] [design|geometry] [time]`
 (needs NumPy) is a command line smoke test for a running Builder.
 
+## Render the Lorenz animation
+
+`scripts\render_lorenz.py` builds the scene and renders a 1 minute, 3840 × 2160 animation (24 fps, 1440 frames):
+a streamline from (1, 1, 1) with 5000 steps of 0.01, lit by two spot lights, seen by a camera that follows a
+circle at 50 m height and always looks at the origin. The Builder scales the step count over time, so the Lorenz
+curve becomes much denser near the end of the minute. Start the Builder with the Lorenz field first:
+
+```powershell
+dotnet run --project C:\Development\BoonOrg.StreamlineBuilder\BoonOrg.StreamlineBuilder.csproj -- --file C:\Development\BoonOrg.StreamlineBuilder\examples\lorenz.i --port 48750
+& "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python-exit-code 1 --python scripts\render_lorenz.py -- --output C:\renders\lorenz
+```
+
+The result is `C:\renders\lorenz<first>-<last>.mp4`. Useful options: `--png` (one PNG per frame), `--engine CYCLES`,
+`--engine EEVEE` (generally faster), `--scale 25` (quick preview), `--still 360` (one frame), `--radius`,
+`--height`, `--lens`; see the script header.
+
+The current defaults are Cycles, an 18 mm lens, a 100 m camera radius, and a 50 m camera height. The existing
+camera framing aims at the origin rather than the attractor's centre; for the final Lorenz geometry this leaves
+the attractor smaller and less centred than it could be. Use `--lens` to adjust framing while the automatic
+bounding-sphere-centre and lens calculation described in [FOLLOWUP.md](FOLLOWUP.md) is not yet implemented.
+
+For long runs, `--png` is safer than a single MP4: Blender writes one recoverable frame at a time. EEVEE is the
+recommended default for previews and is also substantially faster than 64-sample Cycles for 4K stills. See
+[FOLLOWUP.md](FOLLOWUP.md) for the measured performance, the append-only mesh optimization, and the suggested
+rendering improvements.
+
+The Builder remembers the first seed of each object name, so restart it if you change the seed in the script.
+
 ## Test
 
 `scripts\test_client.py` checks the protocol client against an in-process fake Builder and needs no Builder:
