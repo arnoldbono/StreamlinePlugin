@@ -78,6 +78,33 @@ dotnet run --project C:\Development\BoonOrg.StreamlineBuilder\BoonOrg.Streamline
 & "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python-exit-code 1 --python scripts\render_lorenz.py -- --output C:\renders\lorenz
 ```
 
+On macOS, start the Builder in its repository directory, then run the Blender executable from a separate terminal:
+
+```bash
+dotnet run --project "$HOME/Development/BoonOrg.StreamlineBuilder/BoonOrg.StreamlineBuilder.csproj" -- \
+  --file "$HOME/Development/BoonOrg.StreamlineBuilder/examples/lorenz.i" --port 48750
+```
+
+In the StreamlinePlugin repository directory, render the animation:
+
+```bash
+mkdir -p "$HOME/renders"
+"/Applications/Blender.app/Contents/MacOS/blender" -b --factory-startup \
+  --python-exit-code 1 --python scripts/render_lorenz.py -- \
+  --output "$HOME/renders/lorenz"
+```
+
+The result is `$HOME/renders/lorenz<first>-<last>.mp4`. To keep a long render recoverable as PNG frames, use:
+
+```bash
+"/Applications/Blender.app/Contents/MacOS/blender" -b --factory-startup \
+  --python-exit-code 1 --python scripts/render_lorenz.py -- \
+  --png --output "$HOME/renders/lorenz"
+"/Applications/Blender.app/Contents/MacOS/blender" -b --factory-startup \
+  --python-exit-code 1 --python scripts/encode_frames.py -- \
+  "$HOME/renders/lorenz"
+```
+
 The result is `C:\renders\lorenz<first>-<last>.mp4`. Useful options: `--duration 5` (a 5 second animation),
 `--png` (one PNG per frame), `--engine CYCLES` (default is EEVEE), `--scale 25` (quick preview), `--still 360`
 (one frame), `--fill`, `--radius`, `--height`, `--lens`; see the script header.
