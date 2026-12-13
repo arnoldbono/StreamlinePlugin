@@ -9,7 +9,7 @@ NumPy, which ships with Blender), so it is platform independent and has no build
 * `addon/client.py` – TCP client for the wire protocol: validation, stale-connection retry and the
   design-mode sphere. Has no `bpy` dependency.
 * `addon/meshing.py` – converts the received triangles and vertex normals into a Blender mesh
-  (`foreach_set` + custom normals).
+  (`foreach_set` + custom normals), or appends a delta to the mesh it built before.
 * `addon/__init__.py` – the Blender extension (operators, panels, handlers).
 
 Protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md).
@@ -29,8 +29,13 @@ Protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md).
   *Steps* (default `100`) in the *Streamline* panel of the Object tab. Negative step sizes integrate
   backwards, so one streamline can run forwards and another backwards.
 * **Rendering** – with *Real Geometry When Rendering* (default) the real geometry is used for renders even
-  in Design mode. Before every rendered frame the Plugin requests a fresh mesh for that frame's time
+  in Design mode. Before every rendered frame the Plugin requests the mesh for that frame's time
   (`(frame - start frame) / fps + time offset`, in seconds) and goes back to the sphere afterwards.
+* **Incremental geometry** – for a streamline whose script does not use `t`, the mesh only grows when the time
+  (and with it the step count) grows. The Plugin then asks the Builder for the extension only (protocol
+  version 4) and appends the new vertices and triangles to the Blender mesh, in the viewport and before each
+  rendered frame. Anything else (time-dependent script, changed settings, time going backwards, a moved,
+  rotated or scaled object, a restarted Builder) replaces the whole mesh.
 * In the viewport the geometry is refreshed on every frame change (*Update On Frame Change*) or with
   *Update Now*.
 * **Connection** – the Streamline tab shows *Disconnect* while connected and *Connect* otherwise (after
@@ -47,7 +52,7 @@ Protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 The extension asks for the "network" permission; it only connects to localhost.
 After installing a new version restart Blender or disable and re-enable the add-on.
-The builder and the plugin must use protocol version 3; reinstall the extension if they disagree.
+The builder and the plugin must use protocol version 4; reinstall the extension if they disagree.
 
 ## Package
 
@@ -62,26 +67,39 @@ This creates `dist\streamline_plugin-2.0.0.zip`. `python scripts\probe.py [port]
 ## Render the Lorenz animation
 
 `scripts\render_lorenz.py` builds the scene and renders a 1 minute, 3840 × 2160 animation (24 fps, 1440 frames):
-a streamline from (1, 1, 1) with 5000 steps of 0.01, lit by two spot lights, seen by a camera that follows a
-circle at 50 m height and always looks at the origin. The Builder scales the step count over time, so the Lorenz
-curve becomes much denser near the end of the minute. Start the Builder with the Lorenz field first:
+a streamline from (1, 1, 1) with 5000 steps of 0.01, as a red metal tube, lit by two spot lights, over a large
+floor plane that catches its shadows, seen by a camera that follows a circle around the centre of the final
+geometry and always looks at that centre. The Builder scales the step count
+over time, so the Lorenz curve becomes much denser near the end of the minute. Start the Builder with the Lorenz
+field first:
 
 ```powershell
 dotnet run --project C:\Development\BoonOrg.StreamlineBuilder\BoonOrg.StreamlineBuilder.csproj -- --file C:\Development\BoonOrg.StreamlineBuilder\examples\lorenz.i --port 48750
 & "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python-exit-code 1 --python scripts\render_lorenz.py -- --output C:\renders\lorenz
 ```
 
-The result is `C:\renders\lorenz<first>-<last>.mp4`. Useful options: `--png` (one PNG per frame), `--engine CYCLES`,
-`--engine EEVEE` (generally faster), `--scale 25` (quick preview), `--still 360` (one frame), `--radius`,
-`--height`, `--lens`; see the script header.
+The result is `C:\renders\lorenz<first>-<last>.mp4`. Useful options: `--duration 5` (a 5 second animation),
+`--png` (one PNG per frame), `--engine CYCLES` (default is EEVEE), `--scale 25` (quick preview), `--still 360`
+(one frame), `--fill`, `--radius`, `--height`, `--lens`; see the script header.
 
-The current defaults are Cycles, an 18 mm lens, a 100 m camera radius, and a 50 m camera height. The existing
-camera framing aims at the origin rather than the attractor's centre; for the final Lorenz geometry this leaves
-the attractor smaller and less centred than it could be. Use `--lens` to adjust framing while the automatic
-bounding-sphere-centre and lens calculation described in [FOLLOWUP.md](FOLLOWUP.md) is not yet implemented.
+For long runs, use `--png`: Blender writes one recoverable frame at a time and does not overwrite existing
+frames, so running the same command again continues after the last frame on disk. Then encode the frames with
+`scripts\encode_frames.py`:
 
-For long runs, `--png` is safer than a single MP4: Blender writes one recoverable frame at a time. EEVEE is the
-recommended default for previews and is also substantially faster than 64-sample Cycles for 4K stills. See
+```powershell
+& "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python-exit-code 1 --python scripts\render_lorenz.py -- --png --output C:\renders\lorenz
+& "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python-exit-code 1 --python scripts\encode_frames.py -- C:\renders\lorenz
+```
+
+The 1 minute 4K EEVEE render took about 1 hour 40 minutes on an i9-13900 with an RTX 4080 (the frames get slower as the
+mesh grows to 3.2 million vertices).
+
+The script fetches the geometry of the last frame first. The camera circle is centred on that geometry (radius
+2.2 times and height 0.9 times the geometry's radius, so the camera is close), and the lens is computed so the
+geometry fills `--fill` (default 0.85) of the frame height from every position on the circle. `--radius`,
+`--height` and `--lens` override the computed values.
+
+EEVEE is substantially faster than 64-sample Cycles for 4K stills. See
 [FOLLOWUP.md](FOLLOWUP.md) for the measured performance, the append-only mesh optimization, and the suggested
 rendering improvements.
 
@@ -99,6 +117,15 @@ The integration tests need a running StreamlineBuilder:
 
 ```powershell
 & "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python scripts\test_blender.py
+```
+
+`scripts\test_blender_delta.py` checks that incrementally extended meshes equal freshly fetched ones, also while
+rendering. It needs a Builder with a time-independent field, started with a new seed registration (restart it
+between runs), for example the Lorenz input:
+
+```powershell
+dotnet run --project C:\Development\BoonOrg.StreamlineBuilder\BoonOrg.StreamlineBuilder.csproj -- --file C:\Development\BoonOrg.StreamlineBuilder\examples\lorenz.i --port 48751
+& "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python-exit-code 1 --python scripts\test_blender_delta.py -- 48751
 ```
 
 With BoonOrg.StreamlineBuilder running on port 48750 using its `tests\time-field.i` input:

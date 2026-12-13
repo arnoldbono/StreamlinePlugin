@@ -1,5 +1,10 @@
 # Follow-up: faster and better-framed Lorenz animation
 
+> Status: Option B (delta protocol, version 4) is implemented in the Builder and the plugin. The
+> analysis below is the state before that change; the render handler now appends only the new part of
+> the streamline to the Blender mesh and the Builder only tubes and sends the extension. The camera
+> framing and the EEVEE default are implemented in `scripts/render_lorenz.py`.
+
 Analysis of the 60 s, 3840x2160, 24 fps render made with `scripts/render_lorenz.py`
 (about 12 hours, then Blender crashed after frame 1350 of 1440). Measured on 2026-12-13
 with Blender 4.5, an i9-13900 and an RTX 4080.

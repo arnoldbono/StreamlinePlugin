@@ -113,16 +113,19 @@ def _refresh(scene, report):
     time_seconds = _scene_time(scene, settings)
 
     errors = []
-    vertices = triangles = dropped = 0
+    vertices = triangles = dropped = added = 0
     for obj in objects:
         try:
             mesh, skipped = _refresh_object(obj, settings, mode, time_seconds)
         except (client.StreamlineError, OSError, np.linalg.LinAlgError) as error:
             errors.append(f"{obj.name}: {error}")
             continue
-        vertices += len(mesh.positions)
-        triangles += len(mesh.indices) // 3
+        vertices += mesh.total_vertices
+        triangles += mesh.total_triangles
+        added += len(mesh.positions)
         dropped += skipped
+    for name in set(_geometry) - {obj.name for obj in objects}:
+        del _geometry[name]
 
     if errors:
         settings.status = "Error: " + "; ".join(errors)
@@ -133,29 +136,57 @@ def _refresh(scene, report):
     kind = "geometry" if mode == client.SL_MODE_GEOMETRY else "design sphere"
     count = f"{len(objects)} streamlines, " if len(objects) > 1 else ""
     settings.status = f"OK: {count}{kind} at t={time_seconds:.2f}s, {vertices} vertices, {triangles} triangles"
+    if mode == client.SL_MODE_GEOMETRY and added != vertices:
+        settings.status += f" (+{added} vertices)"
     if dropped:
         settings.status += f" ({dropped} degenerate triangles skipped)"
     return True
+
+
+# Object name -> (signature, meshing.Geometry) of the streamline geometry held in the Blender mesh.
+# The signature changes when the held vertices no longer fit: another mesh, or a moved object
+# (vertices are stored in object space, so a delta can only extend them under the same transform).
+_geometry = {}
 
 
 def _refresh_object(obj, settings, mode, time_seconds):
     if obj.get("_streamline_seed_name") != obj.name:
         obj["_streamline_seed_name"] = obj.name
         obj["_streamline_seed"] = tuple(obj.matrix_world.translation)
-    mesh = client.get_client().request(mode, time_seconds, settings.port, settings.timeout,
-                                       obj.name, obj["_streamline_seed"],
-                                       obj.streamline.integration_step_size, obj.streamline.integration_steps)
     world = np.asarray(obj.matrix_world, dtype=np.float64)
-    inverse = np.linalg.inv(world)
-    mesh.positions = (mesh.positions @ inverse[:3, :3].T + inverse[:3, 3]).astype(np.float32)
-    mesh.normals = mesh.normals @ world[:3, :3]
-    lengths = np.linalg.norm(mesh.normals, axis=1)
-    if np.any(lengths == 0):
-        raise client.StreamlineError("Builder sent a zero-length normal")
-    mesh.normals = (mesh.normals / lengths[:, None]).astype(np.float32)
-    if np.linalg.det(world[:3, :3]) < 0:
-        mesh.indices = mesh.indices.reshape(-1, 3)[:, [0, 2, 1]].ravel()
-    return mesh, meshing.apply_mesh(obj.data, mesh)
+    streamline_client = client.get_client()
+
+    geometry = None
+    if mode == client.SL_MODE_GEOMETRY:
+        signature = (world.tobytes(), obj.data.as_pointer())
+        held = _geometry.get(obj.name)
+        if (held is None or held[0] != signature
+                or streamline_client.held_vertices(obj.name) != len(obj.data.vertices)):
+            streamline_client.forget_mesh(obj.name)
+            held = _geometry[obj.name] = (signature, meshing.Geometry())
+        geometry = held[1]
+    else:
+        _geometry.pop(obj.name, None)
+
+    try:
+        mesh = streamline_client.request(mode, time_seconds, settings.port, settings.timeout,
+                                         obj.name, obj["_streamline_seed"],
+                                         obj.streamline.integration_step_size, obj.streamline.integration_steps)
+        inverse = np.linalg.inv(world)
+        mesh.positions = (mesh.positions @ inverse[:3, :3].T + inverse[:3, 3]).astype(np.float32)
+        mesh.normals = mesh.normals @ world[:3, :3]
+        lengths = np.linalg.norm(mesh.normals, axis=1)
+        if np.any(lengths == 0):
+            raise client.StreamlineError("Builder sent a zero-length normal")
+        mesh.normals = (mesh.normals / lengths[:, None]).astype(np.float32)
+        if np.linalg.det(world[:3, :3]) < 0:
+            mesh.indices = mesh.indices.reshape(-1, 3)[:, [0, 2, 1]].ravel()
+        return mesh, meshing.apply_mesh(obj.data, mesh, geometry)
+    except BaseException:
+        # The Builder believes we hold the last mesh it sent; make it send everything again.
+        streamline_client.forget_mesh(obj.name)
+        _geometry.pop(obj.name, None)
+        raise
 
 
 @persistent
@@ -390,3 +421,4 @@ def unregister():
     for cls in reversed(_classes):
         bpy.utils.unregister_class(cls)
     client.shutdown()
+    _geometry.clear()

@@ -9,7 +9,7 @@ import struct
 
 import numpy as np
 
-PROTOCOL_VERSION = 3
+PROTOCOL_VERSION = 4
 REQUEST_MAGIC = 0x51524C53   # bytes "SLRQ"
 RESPONSE_MAGIC = 0x53524C53  # bytes "SLRS"
 
@@ -19,15 +19,17 @@ MAX_TRIANGLES = 100_000_000
 MAX_NAME_BYTES = 1024
 
 SL_MODE_DESIGN = 0    # request bounds only, expose them as a sphere mesh
-SL_MODE_GEOMETRY = 1  # request the full mesh
+SL_MODE_GEOMETRY = 1  # request geometry; only what is new when the Builder can extend the held mesh
 
-_TYPE_GEOMETRY = 1
 _TYPE_BOUNDS = 2
+_TYPE_GEOMETRY_DELTA = 3
 _STATUS_OK = 0
+_FLAG_REPLACE = 1
 
-_REQUEST = struct.Struct("<IIIIdII3ddI")
+_REQUEST = struct.Struct("<IIIIdII3ddIIIQ")
 _RESPONSE = struct.Struct("<IIIIII3f3f")
-assert _REQUEST.size == 68 and _RESPONSE.size == 48
+_RESPONSE_EXTENSION = struct.Struct("<QIIII")
+assert _REQUEST.size == 84 and _RESPONSE.size == 48 and _RESPONSE_EXTENSION.size == 24
 
 HOST = "127.0.0.1"
 _CHUNK = 1 << 20
@@ -42,13 +44,29 @@ class BuilderError(StreamlineError):
 
 
 class Mesh:
-    """Indexed triangle mesh with one normal per vertex."""
+    """Indexed triangle mesh with one normal per vertex.
 
-    def __init__(self, positions, normals, indices, bounds):
+    With `replace` False the arrays hold only what is new: vertices from `base_vertices` on and
+    triangles from `base_triangles` on. Indices are absolute into the complete mesh, so new
+    triangles may use vertices the caller already holds. `bounds` always cover the complete mesh.
+    """
+
+    def __init__(self, positions, normals, indices, bounds, replace=True, base_vertices=0, base_triangles=0):
         self.positions = positions  # float32 (N, 3)
         self.normals = normals      # float32 (N, 3)
         self.indices = indices      # int32 (M * 3,)
         self.bounds = bounds        # (min xyz, max xyz)
+        self.replace = replace
+        self.base_vertices = base_vertices
+        self.base_triangles = base_triangles
+
+    @property
+    def total_vertices(self):
+        return self.base_vertices + len(self.positions)
+
+    @property
+    def total_triangles(self):
+        return self.base_triangles + len(self.indices) // 3
 
 
 def make_sphere(low, high):
@@ -87,6 +105,17 @@ class Client:
         self._socket = None
         self._registered = set()
         self._endpoint = None
+        # name -> (meshId, vertices, triangles) of the mesh the caller holds. It survives
+        # reconnects because the Builder tells a stale lineage from a current one by its id.
+        self._held = {}
+
+    def forget_mesh(self, name):
+        """Make the next geometry request for `name` return the complete mesh."""
+        self._held.pop(name.encode("utf-8"), None)
+
+    def held_vertices(self, name):
+        """Number of vertices the caller must hold for `name` to apply a delta, or 0."""
+        return self._held.get(name.encode("utf-8"), (0, 0, 0))[1]
 
     def close(self):
         self.disconnect()
@@ -133,6 +162,8 @@ class Client:
         """Fetch a mesh. Reconnects if the port changed or the connection was lost or closed.
 
         A connection that turns out to be stale (e.g. the Builder restarted) is replaced once.
+        In geometry mode the result may be a delta (see `Mesh`). The client remembers the mesh
+        the caller holds; call `forget_mesh` when the caller could not apply a result.
         """
         name_bytes = name.encode("utf-8")
         if not 1 <= len(name_bytes) <= MAX_NAME_BYTES or b"\0" in name_bytes:
@@ -178,11 +209,16 @@ class Client:
         return StreamlineError(f"socket error: {error}")
 
     def _exchange(self, mode, time_seconds, name_bytes, seed, step_size, steps):
-        request_type = _TYPE_BOUNDS if mode == SL_MODE_DESIGN else _TYPE_GEOMETRY
+        design = mode == SL_MODE_DESIGN
+        request_type = _TYPE_BOUNDS if design else _TYPE_GEOMETRY_DELTA
+        if design:
+            self._held.pop(name_bytes, None)  # the caller replaces its mesh with the sphere
+        mesh_id, known_vertices, known_triangles = self._held.get(name_bytes, (0, 0, 0))
         register = name_bytes not in self._registered
         self._socket.sendall(_REQUEST.pack(
             REQUEST_MAGIC, PROTOCOL_VERSION, request_type, 0, time_seconds, len(name_bytes),
-            1 if register else 0, *(seed if register else (0.0, 0.0, 0.0)), step_size, steps))
+            1 if register else 0, *(seed if register else (0.0, 0.0, 0.0)), step_size, steps,
+            known_vertices, known_triangles, mesh_id))
         self._socket.sendall(name_bytes)
 
         (magic, version, status, response_type, vertex_count, triangle_count,
@@ -190,7 +226,11 @@ class Client:
         if magic != RESPONSE_MAGIC:
             raise StreamlineError("bad response magic")
         if version != PROTOCOL_VERSION:
+            if status != _STATUS_OK:
+                raise BuilderError(f"Builder speaks protocol version {version}, not {PROTOCOL_VERSION}")
             raise StreamlineError(f"unsupported protocol version {version}")
+        response_id, flags, base_vertices, base_triangles, _ = _RESPONSE_EXTENSION.unpack(
+            self._recv(_RESPONSE_EXTENSION.size))
         if status != _STATUS_OK:
             raise BuilderError(f"Builder reported error status {status}")
         if response_type != request_type:
@@ -201,23 +241,37 @@ class Client:
         if not all(math.isfinite(v) for v in bounds) or any(a > b for a, b in zip(low, high)):
             raise StreamlineError("Builder sent invalid bounds")
 
-        if mode == SL_MODE_DESIGN:
+        if design:
             return make_sphere(low, high)
 
-        if vertex_count > MAX_VERTICES or triangle_count > MAX_TRIANGLES:
+        replace = bool(flags & _FLAG_REPLACE)
+        if flags & ~_FLAG_REPLACE or response_id == 0:
+            raise StreamlineError("Builder sent invalid mesh flags")
+        if replace:
+            if base_vertices or base_triangles:
+                raise StreamlineError("Builder sent base counts with a replacement mesh")
+        elif (response_id, base_vertices, base_triangles) != (mesh_id, known_vertices, known_triangles):
+            # The Builder extended a mesh other than the one the caller holds.
+            self._held.pop(name_bytes, None)
+            raise StreamlineError("Builder extended a mesh the client does not hold")
+
+        total_vertices = base_vertices + vertex_count
+        total_triangles = base_triangles + triangle_count
+        if total_vertices > MAX_VERTICES or total_triangles > MAX_TRIANGLES:
             raise StreamlineError("Builder sent a mesh larger than the allowed limit")
-        if triangle_count > 0 and vertex_count == 0:
+        if triangle_count > 0 and total_vertices == 0:
             raise StreamlineError("Builder sent triangles without vertices")
 
         positions = self._recv_array("<f4", vertex_count * 3)
         normals = self._recv_array("<f4", vertex_count * 3)
         indices = self._recv_array("<u4", triangle_count * 3)
         # Blender would crash on out-of-range indices, so reject them here.
-        if indices.size and int(indices.max()) >= vertex_count:
+        if indices.size and int(indices.max()) >= total_vertices:
             raise StreamlineError("Builder sent an out-of-range vertex index")
+        self._held[name_bytes] = (response_id, total_vertices, total_triangles)
         return Mesh(positions.astype(np.float32, copy=False).reshape(-1, 3),
                     normals.astype(np.float32, copy=False).reshape(-1, 3),
-                    indices.astype(np.int32), (low, high))
+                    indices.astype(np.int32), (low, high), replace, base_vertices, base_triangles)
 
     def _recv_array(self, dtype, count):
         array = np.empty(count, dtype=dtype)
