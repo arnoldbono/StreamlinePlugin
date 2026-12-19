@@ -61,7 +61,16 @@ New-Item -ItemType Directory -Force dist | Out-Null
 & "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" --command extension build --source-dir addon --output-dir dist
 ```
 
-This creates `dist\streamline_plugin-2.0.0.zip`. `python scripts\probe.py [port] [design|geometry] [time]`
+On macOS, run the following commands in the StreamlinePlugin repository directory:
+
+```bash
+mkdir -p dist
+"/Applications/Blender.app/Contents/MacOS/blender" --command extension build \
+  --source-dir addon --output-dir dist
+```
+
+This creates `dist/streamline_plugin-2.0.0.zip` on macOS and `dist\streamline_plugin-2.0.0.zip` on Windows.
+`python scripts\probe.py [port] [design|geometry] [time]`
 (needs NumPy) is a command line smoke test for a running Builder.
 
 ## Render the Lorenz animation
