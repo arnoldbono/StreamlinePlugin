@@ -33,6 +33,109 @@ def _streamline_objects(scene):
     return [obj for obj in scene.objects if obj.type == "MESH" and obj.streamline.enabled]
 
 
+def _scene_collection(scene, name):
+    pending = list(scene.collection.children)
+    while pending:
+        collection = pending.pop()
+        if collection.name == name:
+            return collection
+        pending.extend(collection.children)
+    return None
+
+
+_collection_cache = {}
+
+
+def _remove_owned_mesh(mesh, name):
+    if mesh.users or mesh.get("_streamline_collection") != name:
+        return
+    materials = list(mesh.materials)
+    bpy.data.meshes.remove(mesh)
+    for material in materials:
+        if material is not None and not material.users and material.get("_streamline_collection") == name:
+            bpy.data.materials.remove(material)
+
+
+def _refresh_collection(scene, settings):
+    name = settings.collection_name.strip()
+    collection = _scene_collection(scene, name)
+    cached = _collection_cache.get(scene.as_pointer())
+    if collection is not None and cached is not None and cached[:2] == (name, settings.port):
+        managed = [obj for obj in collection.objects if obj.get("_streamline_collection") == name]
+        existing_names = {obj.get("_streamline_collection_item") for obj in managed if obj.type == "MESH"}
+        if len(managed) == len(cached[2]) and existing_names == set(cached[2]):
+            return
+
+    items = client.get_client().request_collection(name, settings.port, settings.timeout)
+    if collection is None and bpy.data.collections.get(name) is not None:
+        raise client.StreamlineError(f"Collection '{name}' exists outside this scene")
+
+    existing = {}
+    if collection is not None:
+        for obj in collection.objects:
+            if obj.get("_streamline_collection") != name:
+                continue
+            item_name = obj.get("_streamline_collection_item")
+            if obj.type != "MESH" or not isinstance(item_name, str) or item_name in existing:
+                raise client.StreamlineError(f"Collection '{name}' has invalid managed objects")
+            existing[item_name] = obj
+
+    meshes = []
+    materials = {}
+    try:
+        for item in items:
+            mesh = bpy.data.meshes.new(item.name)
+            mesh["_streamline_collection"] = name
+            meshes.append((item, mesh))
+            meshing.apply_mesh(mesh, item.mesh)
+            if item.material_name is not None:
+                key = (item.material_name, item.material_values)
+                if key not in materials:
+                    material = bpy.data.materials.new(item.material_name)
+                    material["_streamline_collection"] = name
+                    materials[key] = material
+                    material.use_nodes = True
+                    shader = material.node_tree.nodes.get("Principled BSDF")
+                    if shader is None:
+                        raise client.StreamlineError("The material has no Principled BSDF shader")
+                    shader.inputs["Base Color"].default_value = item.material_values[:4]
+                    shader.inputs["Metallic"].default_value = item.material_values[4]
+                    shader.inputs["Roughness"].default_value = item.material_values[5]
+                    shader.inputs["Alpha"].default_value = item.material_values[3]
+                    material.diffuse_color = item.material_values[:4]
+                    material.metallic = item.material_values[4]
+                    material.roughness = item.material_values[5]
+                mesh.materials.append(materials[key])
+    except Exception:
+        for _, mesh in meshes:
+            bpy.data.meshes.remove(mesh)
+        for material in materials.values():
+            bpy.data.materials.remove(material)
+        raise
+
+    if collection is None:
+        collection = bpy.data.collections.new(name)
+        scene.collection.children.link(collection)
+    for item, mesh in meshes:
+        obj = existing.pop(item.name, None)
+        if obj is None:
+            obj = bpy.data.objects.new(item.name, mesh)
+            obj["_streamline_collection"] = name
+            obj["_streamline_collection_item"] = item.name
+            collection.objects.link(obj)
+        else:
+            old_mesh = obj.data
+            obj.data = mesh
+            _remove_owned_mesh(old_mesh, name)
+    for obj in existing.values():
+        old_mesh = obj.data
+        collection.objects.unlink(obj)
+        if not obj.users_collection:
+            bpy.data.objects.remove(obj)
+            _remove_owned_mesh(old_mesh, name)
+    _collection_cache[scene.as_pointer()] = (name, settings.port, tuple(item.name for item in items))
+
+
 def _create_object(context):
     mesh = bpy.data.meshes.new("Streamline")
     obj = bpy.data.objects.new("Streamline", mesh)
@@ -103,7 +206,8 @@ def refresh(scene, report=None):
 def _refresh(scene, report):
     settings = scene.streamline
     objects = _streamline_objects(scene)
-    if not objects:
+    collection_name = settings.collection_name.strip()
+    if not objects and not collection_name:
         return False
     if not _serving and bpy.app.is_job_running("RENDER"):
         if report:
@@ -114,6 +218,11 @@ def _refresh(scene, report):
 
     errors = []
     vertices = triangles = dropped = added = 0
+    if collection_name:
+        try:
+            _refresh_collection(scene, settings)
+        except (client.StreamlineError, OSError, ValueError, RuntimeError) as error:
+            errors.append(f"{collection_name}: {error}")
     for obj in objects:
         try:
             mesh, skipped = _refresh_object(obj, settings, mode, time_seconds)
@@ -133,6 +242,9 @@ def _refresh(scene, report):
             report({"ERROR"}, settings.status)
         return False
 
+    if not objects:
+        settings.status = f"OK: collection {collection_name}"
+        return True
     kind = "geometry" if mode == client.SL_MODE_GEOMETRY else "design sphere"
     count = f"{len(objects)} streamlines, " if len(objects) > 1 else ""
     settings.status = f"OK: {count}{kind} at t={time_seconds:.2f}s, {vertices} vertices, {triangles} triangles"
@@ -196,6 +308,11 @@ def _on_frame_change(scene, depsgraph=None):
         refresh(scene)
 
 
+@persistent
+def _on_load(_):
+    _collection_cache.clear()
+
+
 def _scene_from_handler(arg):
     return arg if isinstance(arg, bpy.types.Scene) else bpy.context.scene
 
@@ -247,6 +364,11 @@ class StreamlineObjectSettings(bpy.types.PropertyGroup):
 
 
 class StreamlineSettings(bpy.types.PropertyGroup):
+    collection_name: StringProperty(
+        name="Collection Name",
+        description="Name of a static mesh collection in the Builder input (leave empty for none)",
+        default="",
+    )
     mode: EnumProperty(
         name="Mode",
         items=[
@@ -282,7 +404,8 @@ class STREAMLINE_OT_update(bpy.types.Operator):
     bl_description = "Request geometry from the Builder for the current frame"
 
     def execute(self, context):
-        if not _streamline_objects(context.scene):
+        _collection_cache.pop(context.scene.as_pointer(), None)
+        if not _streamline_objects(context.scene) and not context.scene.streamline.collection_name.strip():
             _create_object(context)
         return {"FINISHED"} if refresh(context.scene, self.report) else {"CANCELLED"}
 
@@ -338,6 +461,7 @@ class STREAMLINE_PT_panel(bpy.types.Panel):
         settings = context.scene.streamline
 
         layout.operator("streamline.create_object", icon="MESH_CUBE")
+        layout.prop(settings, "collection_name")
         layout.prop(settings, "mode", expand=True)
         layout.prop(settings, "final_on_render")
         layout.prop(settings, "auto_update")
@@ -400,6 +524,7 @@ def register():
     bpy.types.Object.streamline = PointerProperty(type=StreamlineObjectSettings)
 
     bpy.app.handlers.frame_change_pre.append(_on_frame_change)
+    bpy.app.handlers.load_post.append(_on_load)
     bpy.app.timers.register(_serve_requests, persistent=True)
     bpy.app.handlers.render_init.append(_on_render_init)
     bpy.app.handlers.render_pre.append(_on_render_pre)
@@ -413,6 +538,7 @@ def unregister():
     bpy.app.handlers.render_pre.remove(_on_render_pre)
     bpy.app.handlers.render_init.remove(_on_render_init)
     bpy.app.handlers.frame_change_pre.remove(_on_frame_change)
+    bpy.app.handlers.load_post.remove(_on_load)
     if bpy.app.timers.is_registered(_serve_requests):
         bpy.app.timers.unregister(_serve_requests)
 
@@ -422,3 +548,4 @@ def unregister():
         bpy.utils.unregister_class(cls)
     client.shutdown()
     _geometry.clear()
+    _collection_cache.clear()

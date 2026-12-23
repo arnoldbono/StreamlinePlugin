@@ -48,6 +48,7 @@ class FakeBuilder:
         self.reported = set()       # (vertices, triangles) totals reported for the lineage
         self.wrong_base = False     # claim to extend a mesh the client does not hold
         self.drop_after_request = False
+        self.collection_no_material = False
         threading.Thread(target=self._accept, daemon=True).start()
 
     def _accept(self):
@@ -89,6 +90,19 @@ class FakeBuilder:
                                        + EXTENSION.pack(0, 0, 0, 0, 0))
                     continue
                 positions, normals, indices = self._mesh()
+                if request_type == 4:
+                    mesh_name = b"mesh1"
+                    material_name = b"" if self.collection_no_material else b"gold"
+                    values = (0.0,) * 6 if self.collection_no_material else (0.8, 0.2, 0.2, 1.0, 0.5, 0.3)
+                    connection.sendall(
+                        RESPONSE.pack(0x53524C53, 4, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0)
+                        + EXTENSION.pack(0, 0, 0, 0, 0)
+                        + struct.pack("<I", 1)
+                        + struct.pack("<IIIII6f", len(mesh_name), len(material_name), len(positions),
+                                      len(indices) // 3, bool(material_name), *values)
+                        + mesh_name + material_name
+                        + positions.tobytes() + normals.tobytes() + indices.tobytes())
+                    continue
                 if request_type == 2:
                     connection.sendall(RESPONSE.pack(0x53524C53, 4, 0, 2, 0, 0, *bounds)
                                        + EXTENSION.pack(0, 0, 0, 0, 0))
@@ -219,6 +233,31 @@ check(raises(lambda: c.request(*args), "out-of-range"), "out-of-range index is r
 check(not c.connected, "connection dropped after a protocol error")
 check(c.held_vertices("Name") == 0, "a rejected mesh is not held")
 builder.indices = INDICES
+
+# Static collections do not register seeds or change the held streamline mesh.
+items = c.request_collection("Horn Collection", builder.port, 5.0)
+check(len(items) == 1 and items[0].name == "mesh1" and items[0].material_name == "gold",
+      "collection mesh and material names are received")
+check(np.array_equal(items[0].mesh.positions, POSITIONS) and
+      np.allclose(items[0].material_values, (0.8, 0.2, 0.2, 1, 0.5, 0.3)),
+      "collection geometry and PBR values are received")
+fields, name = builder.requests[-1]
+check(fields[2] == 4 and fields[6:15] == (0, 0, 0, 0, 0, 0, 0, 0, 0) and name == "Horn Collection",
+      "collection request carries no seed or integration settings")
+builder.collection_no_material = True
+item = c.request_collection("unshaded", builder.port, 5.0)[0]
+check(item.material_name is None and item.material_values is None, "collection supports a mesh without material")
+builder.collection_no_material = False
+builder.status = 4
+check(raises(lambda: c.request_collection("missing", builder.port, 5.0), "not found"),
+      "missing collection is reported")
+builder.status = 0
+check(len(c.request(*args).positions) == 4, "streamline request works after collection error")
+builder.indices = np.array([0, 1, 9], dtype="<u4")
+check(raises(lambda: c.request_collection("Horn Collection", builder.port, 5.0), "invalid collection mesh data"),
+      "collection rejects out-of-range indices")
+builder.indices = INDICES
+c.forget_mesh("Name")
 
 # Argument validation.
 check(raises(lambda: c.request(client.SL_MODE_GEOMETRY, 0, builder.port, 5.0, "", (0, 0, 0), 0.01, 1), "object name"),

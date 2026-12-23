@@ -25,6 +25,12 @@ Protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 * **Streamline objects** – every click on *Create Streamline Object* adds another mesh object; any mesh
   object can also be turned into a streamline with the *Streamline* checkbox in the Properties editor's
   Object tab. *Update Now*, frame changes and renders refresh all streamline objects in the scene.
+* **Static collections** – enter the input file's collection name in *Collection Name* and click
+  *Update Now*. The plugin creates or updates the named Blender collection with all its meshes and
+  PBR materials. Leave the field empty to disable it. Static collections load once per scene and
+  Builder port; *Update Now* reloads them after an input change. Unrelated objects in an existing
+  Blender collection are left untouched. Save the `.blend` with the collection name to load it
+  automatically before distributed rendering; every worker needs this updated plugin.
 * **Integration** – each streamline object has its own *Step Size* (default `0.01`, signed and nonzero) and
   *Steps* (default `100`) in the *Streamline* panel of the Object tab. Negative step sizes integrate
   backwards, so one streamline can run forwards and another backwards.
@@ -44,10 +50,10 @@ Protocol: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Install (Blender 4.2 or newer)
 
-1. Build or take `dist/streamline_plugin-2.0.0.zip` (see below).
+1. Build or take `dist/streamline_plugin-2.1.0.zip` (see below).
 2. Blender: *Edit > Preferences > Get Extensions*, open the drop-down (top right) and choose
    *Install from Disk…*, select the zip. Enable the add-on.
-   (Command line: `blender --command extension install-file -r user_default --enable streamline_plugin-2.0.0.zip`.)
+   (Command line: `blender --command extension install-file -r user_default --enable streamline_plugin-2.1.0.zip`.)
 3. 3D Viewport: press `N`, open the **Streamline** tab, click *Create Streamline Object*.
 
 The extension asks for the "network" permission; it only connects to localhost.
@@ -69,7 +75,7 @@ mkdir -p dist
   --source-dir addon --output-dir dist
 ```
 
-This creates `dist/streamline_plugin-2.0.0.zip` on macOS and `dist\streamline_plugin-2.0.0.zip` on Windows.
+This creates `dist\streamline_plugin-2.1.0.zip` on Windows or `dist/streamline_plugin-2.1.0.zip` on macOS.
 `python scripts\probe.py [port] [design|geometry] [time]`
 (needs NumPy) is a command line smoke test for a running Builder.
 
@@ -91,7 +97,7 @@ On macOS, start the Builder in its repository directory, then run the Blender ex
 
 ```bash
 dotnet run --project "$HOME/Development/BoonOrg.StreamlineBuilder/BoonOrg.StreamlineBuilder.csproj" -- \
-  --file "$HOME/Development/BoonOrg.StreamlineBuilder/examples/lorenz.i" --port 48750
+  --file "$HOME/Development/BoonOrg.StreamlineBuilder/examples/Horns.i" --port 48750
 ```
 
 In the StreamlinePlugin repository directory, render the animation:
@@ -169,3 +175,7 @@ With BoonOrg.StreamlineBuilder running on port 48750 using its `tests\time-field
 ```powershell
 & "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup --python-exit-code 1 --python scripts\test_streamline.py -- 48750
 ```
+
+With the Builder running using `examples/Horns.i`, run
+`blender -b --factory-startup --python-exit-code 1 --python scripts/test_collection.py -- 48750`
+to check collection import, materials, scene reload and render-time refresh.

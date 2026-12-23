@@ -23,12 +23,14 @@ SL_MODE_GEOMETRY = 1  # request geometry; only what is new when the Builder can 
 
 _TYPE_BOUNDS = 2
 _TYPE_GEOMETRY_DELTA = 3
+_TYPE_COLLECTION = 4
 _STATUS_OK = 0
 _FLAG_REPLACE = 1
 
 _REQUEST = struct.Struct("<IIIIdII3ddIIIQ")
 _RESPONSE = struct.Struct("<IIIIII3f3f")
 _RESPONSE_EXTENSION = struct.Struct("<QIIII")
+_COLLECTION_ITEM = struct.Struct("<IIIII6f")
 assert _REQUEST.size == 84 and _RESPONSE.size == 48 and _RESPONSE_EXTENSION.size == 24
 
 HOST = "127.0.0.1"
@@ -67,6 +69,14 @@ class Mesh:
     @property
     def total_triangles(self):
         return self.base_triangles + len(self.indices) // 3
+
+
+class CollectionItem:
+    def __init__(self, name, mesh, material_name, material_values):
+        self.name = name
+        self.mesh = mesh
+        self.material_name = material_name
+        self.material_values = material_values
 
 
 def make_sphere(low, high):
@@ -175,6 +185,19 @@ class Client:
             raise StreamlineError(
                 "integration step size must be finite and nonzero and steps must be positive")
 
+        return self._request_with_retry(
+            port, timeout_seconds,
+            lambda: self._exchange(mode, time_seconds, name_bytes, seed, step_size, steps))
+
+    def request_collection(self, name, port, timeout_seconds):
+        """Fetch all meshes and materials in a named static collection."""
+        name_bytes = name.encode("utf-8")
+        if not 1 <= len(name_bytes) <= MAX_NAME_BYTES or b"\0" in name_bytes:
+            raise StreamlineError("collection name must contain 1 to 1024 UTF-8 bytes")
+        return self._request_with_retry(
+            port, timeout_seconds, lambda: self._exchange_collection(name_bytes))
+
+    def _request_with_retry(self, port, timeout_seconds, exchange):
         if self._endpoint != (port, timeout_seconds):
             self.connect(port, timeout_seconds)
             fresh = True
@@ -185,7 +208,7 @@ class Client:
             fresh = False
 
         try:
-            return self._exchange(mode, time_seconds, name_bytes, seed, step_size, steps)
+            return exchange()
         except BuilderError:
             raise
         except (StreamlineError, OSError) as error:
@@ -195,7 +218,7 @@ class Client:
 
         self._open(port, timeout_seconds)
         try:
-            return self._exchange(mode, time_seconds, name_bytes, seed, step_size, steps)
+            return exchange()
         except BuilderError:
             raise
         except (StreamlineError, OSError) as error:
@@ -272,6 +295,61 @@ class Client:
         return Mesh(positions.astype(np.float32, copy=False).reshape(-1, 3),
                     normals.astype(np.float32, copy=False).reshape(-1, 3),
                     indices.astype(np.int32), (low, high), replace, base_vertices, base_triangles)
+
+    def _exchange_collection(self, name_bytes):
+        self._socket.sendall(_REQUEST.pack(
+            REQUEST_MAGIC, PROTOCOL_VERSION, _TYPE_COLLECTION, 0, 0.0, len(name_bytes),
+            0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0))
+        self._socket.sendall(name_bytes)
+        magic, version, status, response_type, vertices, triangles, *bounds = _RESPONSE.unpack(
+            self._recv(_RESPONSE.size))
+        if magic != RESPONSE_MAGIC or version != PROTOCOL_VERSION:
+            raise StreamlineError("invalid collection response header")
+        extension = _RESPONSE_EXTENSION.unpack(self._recv(_RESPONSE_EXTENSION.size))
+        if status:
+            if status == 4:
+                raise BuilderError(f"Collection '{name_bytes.decode('utf-8')}' was not found")
+            raise BuilderError(f"Builder reported error status {status}")
+        if (response_type != _TYPE_COLLECTION or vertices or triangles or any(bounds)
+                or any(extension)):
+            raise StreamlineError("invalid collection response header")
+        count, = struct.unpack("<I", self._recv(4))
+        if not 1 <= count <= 1024:
+            raise StreamlineError("invalid collection mesh count")
+        items = []
+        seen = set()
+        total_vertices = total_triangles = 0
+        for _ in range(count):
+            name_length, material_length, vertex_count, triangle_count, flags, *values = (
+                _COLLECTION_ITEM.unpack(self._recv(_COLLECTION_ITEM.size)))
+            total_vertices += vertex_count
+            total_triangles += triangle_count
+            if (not 1 <= name_length <= MAX_NAME_BYTES or material_length > MAX_NAME_BYTES
+                    or flags not in (0, 1) or bool(material_length) != bool(flags)
+                    or total_vertices > MAX_VERTICES or total_triangles > MAX_TRIANGLES
+                    or not vertex_count or not triangle_count
+                    or any(not math.isfinite(value) or not 0 <= value <= 1 for value in values)
+                    or (not flags and any(values))):
+                raise StreamlineError("invalid collection mesh header")
+            try:
+                name = self._recv(name_length).decode("utf-8")
+                material_name = self._recv(material_length).decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise StreamlineError("invalid collection name encoding") from error
+            if "\0" in name or "\0" in material_name or name in seen:
+                raise StreamlineError("invalid or duplicate collection mesh name")
+            seen.add(name)
+            positions = self._recv_array("<f4", vertex_count * 3).reshape(-1, 3)
+            normals = self._recv_array("<f4", vertex_count * 3).reshape(-1, 3)
+            indices = self._recv_array("<u4", triangle_count * 3)
+            if (not np.isfinite(positions).all() or not np.isfinite(normals).all()
+                    or int(indices.max()) >= vertex_count):
+                raise StreamlineError("invalid collection mesh data")
+            low, high = tuple(positions.min(axis=0)), tuple(positions.max(axis=0))
+            mesh = Mesh(positions, normals, indices.astype(np.int32), (low, high))
+            items.append(CollectionItem(name, mesh, material_name if flags else None,
+                                        tuple(values) if flags else None))
+        return items
 
     def _recv_array(self, dtype, count):
         array = np.empty(count, dtype=dtype)
